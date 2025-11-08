@@ -15,6 +15,7 @@ from PyQt5.QtWidgets import (
     QSlider, QGroupBox, QDoubleSpinBox, QLineEdit, QTabWidget, QTextEdit
 )
 from PyQt5.QtCore import QTimer, Qt, QMetaObject, pyqtSignal
+from PyQt5.QtGui import QIcon # Import QIcon for setting the window icon
 
 # --- Hardware Imports ---
 import seabreeze.spectrometers as sb
@@ -162,6 +163,7 @@ def load_cmf_data(filepath, skip_header_rows=0, manual_delimiter=None):
                 print(f"Using manual delimiter: '{delimiter}'")
             else:
                 try:
+                    # Read a sample to sniff
                     sample = f.read(2048)
                     dialect = csv.Sniffer().sniff(sample)
                     delimiter = dialect.delimiter
@@ -350,6 +352,17 @@ class CombinedApp(QMainWindow):
     def __init__(self):
         super().__init__()
 
+        # --- Set Window Icon ---
+        # Replace 'path/to/your/icon.png' with the actual path to your icon file.
+        # The icon file should be in a format like .png, .ico, .svg, etc.
+        # Make sure the path is correct for where you are running the script.
+        try:
+            self.setWindowIcon(QIcon('C:/Users/gabri/OneDrive/Desktop/codigo python spectrometro/logofinal'))
+        except Exception as e:
+            print(f"Warning: Could not set window icon: {e}")
+            # Application will still run without an icon
+
+
         # --- Data Storage ---
         self.wavelengths = None
         self.measured_spectrum_counts = None
@@ -392,7 +405,7 @@ class CombinedApp(QMainWindow):
         self.spectrometer_connected = False
 
         # --- Setup UI ---
-        self.setWindowTitle("Spectrometer, LED Control, R Calculation & CIE XYZ v3.1") # Updated version
+        self.setWindowTitle("SpectraCalc v1.2") # Updated version
         self.setGeometry(100, 100, 1200, 900) # Adjusted size for new tab
 
         # Central Widget and Main Layout
@@ -673,7 +686,7 @@ class CombinedApp(QMainWindow):
         acq_data_layout.addWidget(self.lbl_use_dark_status, stretch=1)
         input_layout.addLayout(acq_data_layout)
 
-        # File Input Layouts
+        # File Input Layouts - Now with individual delimiter/skip settings
         file_input_layout = QVBoxLayout()
         input_layout.addLayout(file_input_layout)
 
@@ -683,9 +696,28 @@ class CombinedApp(QMainWindow):
         self.line_measured_file = QLineEdit()
         self.btn_browse_measured = QPushButton("Browse...")
         self.btn_browse_measured.clicked.connect(self._browse_measured_file)
+
+        lbl_measured_skip_rows = QLabel("Skip:")
+        self.spin_measured_skip_header = QSpinBox()
+        self.spin_measured_skip_header.setRange(0, 100)
+        self.spin_measured_skip_header.setValue(0)
+        self.spin_measured_skip_header.setToolTip("Number of header rows to skip in the Measured file.")
+
+        lbl_measured_delimiter = QLabel("Delim:")
+        self.line_measured_delimiter = QLineEdit()
+        self.line_measured_delimiter.setFixedWidth(40)
+        self.line_measured_delimiter.setPlaceholderText(",")
+        self.line_measured_delimiter.setToolTip("Delimiter character (e.g., ',' or '\\t') for the Measured file.")
+
+
         measured_file_layout.addWidget(lbl_measured_file)
         measured_file_layout.addWidget(self.line_measured_file)
         measured_file_layout.addWidget(self.btn_browse_measured)
+        measured_file_layout.addWidget(lbl_measured_skip_rows)
+        measured_file_layout.addWidget(self.spin_measured_skip_header)
+        measured_file_layout.addWidget(lbl_measured_delimiter)
+        measured_file_layout.addWidget(self.line_measured_delimiter)
+        measured_file_layout.addStretch()
         file_input_layout.addLayout(measured_file_layout)
 
 
@@ -695,9 +727,28 @@ class CombinedApp(QMainWindow):
         self.line_dark_file = QLineEdit()
         self.btn_browse_dark = QPushButton("Browse...")
         self.btn_browse_dark.clicked.connect(self._browse_dark_file)
+
+        lbl_dark_skip_rows = QLabel("Skip:")
+        self.spin_dark_skip_header = QSpinBox()
+        self.spin_dark_skip_header.setRange(0, 100)
+        self.spin_dark_skip_header.setValue(0)
+        self.spin_dark_skip_header.setToolTip("Number of header rows to skip in the Dark file.")
+
+        lbl_dark_delimiter = QLabel("Delim:")
+        self.line_dark_delimiter = QLineEdit()
+        self.line_dark_delimiter.setFixedWidth(40)
+        self.line_dark_delimiter.setPlaceholderText(",")
+        self.line_dark_delimiter.setToolTip("Delimiter character (e.g., ',' or '\\t') for the Dark file.")
+
+
         dark_file_layout.addWidget(lbl_dark_file)
         dark_file_layout.addWidget(self.line_dark_file)
         dark_file_layout.addWidget(self.btn_browse_dark)
+        dark_file_layout.addWidget(lbl_dark_skip_rows)
+        dark_file_layout.addWidget(self.spin_dark_skip_header)
+        dark_file_layout.addWidget(lbl_dark_delimiter)
+        dark_file_layout.addWidget(self.line_dark_delimiter)
+        dark_file_layout.addStretch()
         file_input_layout.addLayout(dark_file_layout)
 
 
@@ -708,26 +759,27 @@ class CombinedApp(QMainWindow):
         self.btn_browse_cal_power = QPushButton("Browse...")
         self.btn_browse_cal_power.clicked.connect(self._browse_cal_power_file)
 
-        # Header Rows to Skip SpinBox
-        lbl_skip_rows = QLabel("Header Rows to Skip:")
-        self.spin_skip_header = QSpinBox()
-        self.spin_skip_header.setRange(0, 100) # Allow skipping up to 100 rows
-        self.spin_skip_header.setValue(0) # Default to 0
+        lbl_cal_skip_rows = QLabel("Skip:")
+        self.spin_cal_skip_header = QSpinBox()
+        self.spin_cal_skip_header.setRange(0, 100)
+        self.spin_cal_skip_header.setValue(0)
+        self.spin_cal_skip_header.setToolTip("Number of header rows to skip in the Calibrated Power file.")
 
-        # Delimiter Input
-        lbl_delimiter = QLabel("Delimiter:")
-        self.line_delimiter = QLineEdit()
-        self.line_delimiter.setFixedWidth(40) # Make it small for a single character
-        self.line_delimiter.setPlaceholderText(",") # Hint for comma
+        lbl_cal_delimiter = QLabel("Delim:")
+        self.line_cal_delimiter = QLineEdit()
+        self.line_cal_delimiter.setFixedWidth(40)
+        self.line_cal_delimiter.setPlaceholderText(",")
+        self.line_cal_delimiter.setToolTip("Delimiter character (e.g., ',' or '\\t') for the Calibrated Power file.")
+
 
         cal_layout.addWidget(lbl_cal)
         cal_layout.addWidget(self.line_cal_power_file)
         cal_layout.addWidget(self.btn_browse_cal_power)
-        cal_layout.addWidget(lbl_skip_rows) # Add the new label
-        cal_layout.addWidget(self.spin_skip_header) # Add the new spinbox
-        cal_layout.addWidget(lbl_delimiter) # Add delimiter label
-        cal_layout.addWidget(self.line_delimiter) # Add delimiter input
-        cal_layout.addStretch() # Push elements to the left
+        cal_layout.addWidget(lbl_cal_skip_rows)
+        cal_layout.addWidget(self.spin_cal_skip_header)
+        cal_layout.addWidget(lbl_cal_delimiter)
+        cal_layout.addWidget(self.line_cal_delimiter)
+        cal_layout.addStretch()
 
         input_layout.addLayout(cal_layout)
 
@@ -834,38 +886,38 @@ class CombinedApp(QMainWindow):
         use_calculated_layout.addWidget(self.lbl_cie_input_status, stretch=1)
         input_spectrum_layout.addLayout(use_calculated_layout)
 
-        # Option to load from file
-        file_input_layout = QHBoxLayout()
+        # Option to load from file - Now with individual delimiter/skip settings
+        cie_spectrum_file_layout = QHBoxLayout()
         lbl_cie_spectrum_file = QLabel("Load Spectrum File (W/nm):")
         self.line_cie_spectrum_file = QLineEdit()
         self.btn_browse_cie_spectrum = QPushButton("Browse...")
         self.btn_browse_cie_spectrum.clicked.connect(self._browse_cie_spectrum_file)
 
-        # Header Rows to Skip for CIE Spectrum File
-        lbl_cie_skip_rows = QLabel("Header Rows to Skip:")
-        self.spin_cie_skip_header = QSpinBox()
-        self.spin_cie_skip_header.setRange(0, 100)
-        self.spin_cie_skip_header.setValue(0)
+        lbl_cie_spectrum_skip_rows = QLabel("Skip:")
+        self.spin_cie_spectrum_skip_header = QSpinBox()
+        self.spin_cie_spectrum_skip_header.setRange(0, 100)
+        self.spin_cie_spectrum_skip_header.setValue(0)
+        self.spin_cie_spectrum_skip_header.setToolTip("Number of header rows to skip in the CIE Input Spectrum file.")
 
-        # Delimiter for CIE Spectrum File
-        lbl_cie_delimiter = QLabel("Delimiter:")
-        self.line_cie_delimiter = QLineEdit()
-        self.line_cie_delimiter.setFixedWidth(40)
-        self.line_cie_delimiter.setPlaceholderText(",")
-
-
-        file_input_layout.addWidget(lbl_cie_spectrum_file)
-        file_input_layout.addWidget(self.line_cie_spectrum_file)
-        file_input_layout.addWidget(self.btn_browse_cie_spectrum)
-        file_input_layout.addWidget(lbl_cie_skip_rows)
-        file_input_layout.addWidget(self.spin_cie_skip_header)
-        file_input_layout.addWidget(lbl_cie_delimiter)
-        file_input_layout.addWidget(self.line_cie_delimiter)
-        file_input_layout.addStretch()
-        input_spectrum_layout.addLayout(file_input_layout)
+        lbl_cie_spectrum_delimiter = QLabel("Delim:")
+        self.line_cie_spectrum_delimiter = QLineEdit()
+        self.line_cie_spectrum_delimiter.setFixedWidth(40)
+        self.line_cie_spectrum_delimiter.setPlaceholderText(",")
+        self.line_cie_spectrum_delimiter.setToolTip("Delimiter character (e.g., ',' or '\\t') for the CIE Input Spectrum file.")
 
 
-        # --- CMF File Selection ---
+        cie_spectrum_file_layout.addWidget(lbl_cie_spectrum_file)
+        cie_spectrum_file_layout.addWidget(self.line_cie_spectrum_file)
+        cie_spectrum_file_layout.addWidget(self.btn_browse_cie_spectrum)
+        cie_spectrum_file_layout.addWidget(lbl_cie_spectrum_skip_rows)
+        cie_spectrum_file_layout.addWidget(self.spin_cie_spectrum_skip_header)
+        cie_spectrum_file_layout.addWidget(lbl_cie_spectrum_delimiter)
+        cie_spectrum_file_layout.addWidget(self.line_cie_spectrum_delimiter)
+        cie_spectrum_file_layout.addStretch()
+        input_spectrum_layout.addLayout(cie_spectrum_file_layout)
+
+
+        # --- CMF File Selection - Now with individual delimiter/skip settings ---
         cmf_group = QGroupBox("CIE Color Matching Functions (CMFs)")
         cmf_layout = QVBoxLayout(cmf_group)
         cie_layout.addWidget(cmf_group)
@@ -876,17 +928,19 @@ class CombinedApp(QMainWindow):
         self.btn_browse_cmf = QPushButton("Browse...")
         self.btn_browse_cmf.clicked.connect(self._browse_cmf_file)
 
-        # Header Rows to Skip for CMF
-        lbl_cmf_skip_rows = QLabel("Header Rows to Skip:")
+        lbl_cmf_skip_rows = QLabel("Skip:")
         self.spin_cmf_skip_header = QSpinBox()
         self.spin_cmf_skip_header.setRange(0, 100)
         self.spin_cmf_skip_header.setValue(0)
+        self.spin_cmf_skip_header.setToolTip("Number of header rows to skip in the CMF file.")
 
-        # Delimiter for CMF
-        lbl_cmf_delimiter = QLabel("Delimiter:")
+
+        lbl_cmf_delimiter = QLabel("Delim:")
         self.line_cmf_delimiter = QLineEdit()
         self.line_cmf_delimiter.setFixedWidth(40)
         self.line_cmf_delimiter.setPlaceholderText(",")
+        self.line_cmf_delimiter.setToolTip("Delimiter character (e.g., ',' or '\\t') for the CMF file.")
+
 
         cmf_file_layout.addWidget(lbl_cmf_file)
         cmf_file_layout.addWidget(self.line_cmf_file)
@@ -1396,9 +1450,9 @@ class CombinedApp(QMainWindow):
             self, "Select Measured Spectrum File", "", "Spectrum Files (*.csv *.txt);;All Files (*)")
         if filepath:
             self.line_measured_file.setText(filepath)
-            # Get the number of header rows to skip and the manual delimiter
-            skip_rows = self.spin_skip_header.value()
-            manual_delim = self.line_delimiter.text()
+            # Get the number of header rows to skip and the manual delimiter from the specific inputs
+            skip_rows = self.spin_measured_skip_header.value()
+            manual_delim = self.line_measured_delimiter.text()
             if manual_delim == "": manual_delim = None # Pass None if the box is empty
 
             # Load and verify using the specified number of header rows and delimiter
@@ -1426,9 +1480,9 @@ class CombinedApp(QMainWindow):
             self, "Select Dark Spectrum File", "", "Spectrum Files (*.csv *.txt);;All Files (*)")
         if filepath:
             self.line_dark_file.setText(filepath)
-            # Get the number of header rows to skip and the manual delimiter
-            skip_rows = self.spin_skip_header.value()
-            manual_delim = self.line_delimiter.text()
+            # Get the number of header rows to skip and the manual delimiter from the specific inputs
+            skip_rows = self.spin_dark_skip_header.value()
+            manual_delim = self.line_dark_delimiter.text()
             if manual_delim == "": manual_delim = None # Pass None if the box is empty
 
             # Load and verify using the specified number of header rows and delimiter
@@ -1454,9 +1508,9 @@ class CombinedApp(QMainWindow):
             self, "Select Calibrated Power File (W/nm)", "", "Spectrum Files (*.csv *.txt);;All Files (*)")
         if filepath:
             self.line_cal_power_file.setText(filepath)
-            # Get the number of header rows to skip and the manual delimiter
-            skip_rows = self.spin_skip_header.value()
-            manual_delim = self.line_delimiter.text()
+            # Get the number of header rows to skip and the manual delimiter from the specific inputs
+            skip_rows = self.spin_cal_skip_header.value()
+            manual_delim = self.line_cal_delimiter.text()
             if manual_delim == "": manual_delim = None # Pass None if the box is empty
 
             # Load and verify using the specified number of header rows and delimiter
@@ -1483,19 +1537,26 @@ class CombinedApp(QMainWindow):
         # Determine source of Measured and Dark data (file or last acquired)
         measured_filepath = self.line_measured_file.text()
         dark_filepath = self.line_dark_file.text()
+        cal_power_filepath = self.line_cal_power_file.text()
+
 
         non_cal_w = None
         non_cal_counts = None
         dark_counts = None
+        cal_w = None
+        cal_power = None
+
         # Integration time is always taken from the spinbox in the calc tab (in seconds)
         integration_time_s_for_r_calc = self.spin_int_time_calc.value() # Renamed for clarity
 
-        skip_rows = self.spin_skip_header.value()
-        manual_delim = self.line_delimiter.text()
-        if manual_delim == "": manual_delim = None
 
         # Load Measured Spectrum
         if measured_filepath and measured_filepath != "[Using Last Acquired]":
+             # Get specific settings for this file
+             skip_rows = self.spin_measured_skip_header.value()
+             manual_delim = self.line_measured_delimiter.text()
+             if manual_delim == "": manual_delim = None
+
              w, v = load_spectrum_data(measured_filepath, skip_header_rows=skip_rows, manual_delimiter=manual_delim)
              if w is None:
                   self.update_status("R Calculation Error: Failed to load Measured spectrum file.")
@@ -1515,6 +1576,11 @@ class CombinedApp(QMainWindow):
 
         # Load Dark Spectrum
         if dark_filepath and dark_filepath != "[Using Last Acquired]":
+             # Get specific settings for this file
+             skip_rows = self.spin_dark_skip_header.value()
+             manual_delim = self.line_dark_delimiter.text()
+             if manual_delim == "": manual_delim = None
+
              w, v = load_spectrum_data(dark_filepath, skip_header_rows=skip_rows, manual_delimiter=manual_delim)
              if w is None:
                   self.update_status("R Calculation Error: Failed to load Dark spectrum file.")
@@ -1538,13 +1604,17 @@ class CombinedApp(QMainWindow):
 
 
         # Calibrated Power Data (from file or stored from browse)
-        cal_power_filepath = self.line_cal_power_file.text()
         if self.calibrated_power_wavelengths is None or self.calibrated_power_values is None:
              if not cal_power_filepath:
                  QMessageBox.warning(self, "Input Error", "Please select the Calibrated Power (W/nm) file.")
                  self.update_status("R Calculation Error: Missing calibrated power file.")
                  return
              # If data wasn't loaded successfully during browse, try loading again
+             # Get specific settings for this file
+             skip_rows = self.spin_cal_skip_header.value()
+             manual_delim = self.line_cal_delimiter.text()
+             if manual_delim == "": manual_delim = None
+
              w, v = load_spectrum_data(cal_power_filepath, skip_header_rows=skip_rows, manual_delimiter=manual_delim)
              if w is None:
                   # Error shown by load_spectrum_data
@@ -1554,6 +1624,7 @@ class CombinedApp(QMainWindow):
              self.calibrated_power_values = v
         cal_w = self.calibrated_power_wavelengths
         cal_power = self.calibrated_power_values
+
 
         # --- Get Settings ---
         start_w = self.spin_start_w_calc.value()
@@ -1627,8 +1698,9 @@ class CombinedApp(QMainWindow):
             self, "Load Response Factor R File", "", "R Data Files (*.csv *.txt);;All Files (*)")
         if filepath:
             # Get the number of header rows to skip and the manual delimiter
-            skip_rows = self.spin_skip_header.value() # Use the same skip/delimiter settings as other loads
-            manual_delim = self.line_delimiter.text()
+            # Use the same skip/delimiter settings as the Calibrated Power file for R data loading
+            skip_rows = self.spin_cal_skip_header.value()
+            manual_delim = self.line_cal_delimiter.text()
             if manual_delim == "": manual_delim = None # Pass None if the box is empty
 
             # Load using the standard spectrum data loader (expects 2 columns)
@@ -1929,9 +2001,9 @@ class CombinedApp(QMainWindow):
             self, "Select Spectrum File for CIE (W/nm)", "", "Spectrum Files (*.csv *.txt);;All Files (*)")
         if filepath:
             self.line_cie_spectrum_file.setText(filepath)
-            # Get the number of header rows to skip and the manual delimiter from the CIE tab settings
-            skip_rows = self.spin_cie_skip_header.value()
-            manual_delim = self.line_cie_delimiter.text()
+            # Get the number of header rows to skip and the manual delimiter from the CIE tab specific inputs
+            skip_rows = self.spin_cie_spectrum_skip_header.value()
+            manual_delim = self.line_cie_spectrum_delimiter.text()
             if manual_delim == "": manual_delim = None # Pass None if the box is empty
 
             # Load spectrum data (expecting 2 columns: Wavelength, Power)
@@ -1959,7 +2031,7 @@ class CombinedApp(QMainWindow):
             self, "Select CIE CMF File (Wavelength, x̄, ȳ, z̄)", "", "Spectrum Files (*.csv *.txt);;All Files (*)")
         if filepath:
             self.line_cmf_file.setText(filepath)
-            # Get the number of header rows to skip and the manual delimiter
+            # Get the number of header rows to skip and the manual delimiter from the CIE tab specific inputs
             skip_rows = self.spin_cmf_skip_header.value()
             manual_delim = self.line_cmf_delimiter.text()
             if manual_delim == "": manual_delim = None # Pass None if the box is empty
