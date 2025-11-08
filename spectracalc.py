@@ -424,7 +424,14 @@ class CombinedApp(QMainWindow):
         self.calculated_R_srgb = None # sRGB R (0-255)
         self.calculated_G_srgb = None # sRGB G (0-255)
         self.calculated_B_srgb = None # sRGB B (0-255)
-
+                # --- NEW: Direct RGB Calculation Data ---
+        self.rgb_cmf_w = None
+        self.rgb_cmf_r_bar = None
+        self.rgb_cmf_g_bar = None
+        self.rgb_cmf_b_bar = None
+        self.direct_R = None
+        self.direct_G = None
+        self.direct_B = None
 
         # --- Hardware ---
         self.spec = None
@@ -732,7 +739,28 @@ class CombinedApp(QMainWindow):
              print(f"Warning: tight_layout failed on inverse calc plot: {e}") # Can sometimes fail with empty plots
 
         self.inverse_calc_plot_canvas.draw() # Redraw the canvas
-
+        
+    def _create_file_input_row(self, parent_layout, label_text, browse_callback):
+        """Helper to create a standardized file input row."""
+        layout = QHBoxLayout()
+        line_edit = QLineEdit()
+        browse_btn = QPushButton("Procurar...")
+        browse_btn.clicked.connect(browse_callback)
+        skip_spinbox = QSpinBox()
+        skip_spinbox.setRange(0, 100)
+        delim_edit = QLineEdit()
+        delim_edit.setFixedWidth(40)
+        delim_edit.setPlaceholderText(",")
+        
+        layout.addWidget(QLabel(label_text))
+        layout.addWidget(line_edit, 1)
+        layout.addWidget(browse_btn)
+        layout.addWidget(QLabel("Pular Linhas:"))
+        layout.addWidget(skip_spinbox)
+        layout.addWidget(QLabel("Delim:"))
+        layout.addWidget(delim_edit)
+        parent_layout.addLayout(layout)
+        return line_edit, browse_btn, skip_spinbox, delim_edit
 
     def _create_calc_tab(self):
         layout = QVBoxLayout(self.calc_tab)
@@ -1112,6 +1140,36 @@ class CombinedApp(QMainWindow):
         self.cie_plot_figure.tight_layout()
 
         cie_plot_layout.addWidget(self.cie_plot_canvas)
+
+         # --- NEW: Direct RGB Calculation Section ---
+        direct_rgb_group = QGroupBox("Cálculo Direto de RGB (via CMF RGB)")
+        direct_rgb_layout = QVBoxLayout(direct_rgb_group)
+        
+        # File input for RGB CMF
+        self.line_rgb_cmf_file, _, self.spin_rgb_cmf_skip_header, self.line_rgb_cmf_delimiter = self._create_file_input_row(
+            direct_rgb_layout, "Arquivo CMF RGB:", self._browse_rgb_cmf_file
+        )
+        self.lbl_rgb_cmf_status = QLabel("CMF RGB: - (Não Carregado)")
+        direct_rgb_layout.addWidget(self.lbl_rgb_cmf_status)
+
+        # Calculation Button
+        self.btn_calculate_direct_rgb = QPushButton("Calcular RGB Direto")
+        self.btn_calculate_direct_rgb.clicked.connect(self.calculate_direct_rgb)
+        self.btn_calculate_direct_rgb.setEnabled(False)
+        direct_rgb_layout.addWidget(self.btn_calculate_direct_rgb)
+
+        # Results Display
+        direct_rgb_results_layout = QHBoxLayout()
+        self.lbl_direct_R = QLabel("R Direto:")
+        self.lbl_direct_G = QLabel("G Direto:")
+        self.lbl_direct_B = QLabel("B Direto:")
+        direct_rgb_results_layout.addWidget(self.lbl_direct_R)
+        direct_rgb_results_layout.addWidget(self.lbl_direct_G)
+        direct_rgb_results_layout.addWidget(self.lbl_direct_B)
+        direct_rgb_layout.addLayout(direct_rgb_results_layout)
+
+        # Adiciona o novo grupo ao layout principal da aba
+        cie_layout.addWidget(direct_rgb_group)
 
         # Initialize CIE plot
         self._update_cie_plot()
@@ -2139,6 +2197,71 @@ class CombinedApp(QMainWindow):
                  self._update_cie_plot() # Update plot to show load failed
                  self._update_cie_calc_button_state() # Check if CIE calc button can be enabled
                  # Don't clear the line edits so user can adjust and try again
+
+    def _browse_rgb_cmf_file(self):
+        """Browses for an RGB CMF file."""
+        filepath, _ = QFileDialog.getOpenFileName(self, "Selecionar Arquivo CMF para RGB", "", "Spectrum Files (*.csv *.txt);;All Files (*)")
+        if filepath:
+            self.line_rgb_cmf_file.setText(filepath)
+            skip_rows = self.spin_rgb_cmf_skip_header.value()
+            manual_delim = self.line_rgb_cmf_delimiter.text() or None
+            
+            # We can reuse the load_cmf_data function as the format is similar (W, C1, C2, C3)
+            w, r, g, b = load_cmf_data(filepath, skip_header_rows=skip_rows, manual_delimiter=manual_delim)
+            
+            if w is not None:
+                self.rgb_cmf_w = w
+                self.rgb_cmf_r_bar = r
+                self.rgb_cmf_g_bar = g
+                self.rgb_cmf_b_bar = b
+                self.lbl_rgb_cmf_status.setText(f"CMF RGB: Carregado ({os.path.basename(filepath)})")
+                self.btn_calculate_direct_rgb.setEnabled(True)
+            else:
+                self.lbl_rgb_cmf_status.setText("CMF RGB: - (Falha ao carregar)")
+                self.btn_calculate_direct_rgb.setEnabled(False)
+
+    def calculate_direct_rgb(self):
+        """Calculates RGB values directly by integrating the spectrum with RGB CMFs."""
+        self.update_status("Calculando RGB direto...")
+        if self.cie_input_w is None or self.rgb_cmf_w is None:
+            QMessageBox.warning(self, "Dados Faltando", "É necessário carregar o espectro de entrada e o arquivo CMF para RGB.")
+            return
+
+        try:
+            # --- Interpolate data to a common wavelength range ---
+            min_w = max(self.cie_input_w.min(), self.rgb_cmf_w.min())
+            max_w = min(self.cie_input_w.max(), self.rgb_cmf_w.max())
+            common_w = np.arange(min_w, max_w, 1.0)
+
+            interp_power = np.interp(common_w, self.cie_input_w, self.cie_input_power)
+            interp_r_bar = np.interp(common_w, self.rgb_cmf_w, self.rgb_cmf_r_bar)
+            interp_g_bar = np.interp(common_w, self.rgb_cmf_w, self.rgb_cmf_g_bar)
+            interp_b_bar = np.interp(common_w, self.rgb_cmf_w, self.rgb_cmf_b_bar)
+
+            # --- Integrate to get raw R, G, B values ---
+            R_raw = np.trapz(interp_power * interp_r_bar, common_w)
+            G_raw = np.trapz(interp_power * interp_g_bar, common_w)
+            B_raw = np.trapz(interp_power * interp_b_bar, common_w)
+
+            # --- Normalize and scale to 0-255 ---
+            # A simple normalization: scale the maximum of (R,G,B) to 255
+            rgb_raw = np.array([R_raw, G_raw, B_raw])
+            if rgb_raw.max() > 0:
+                rgb_scaled = (rgb_raw / rgb_raw.max()) * 255
+            else:
+                rgb_scaled = np.zeros(3)
+            
+            self.direct_R, self.direct_G, self.direct_B = np.clip(rgb_scaled, 0, 255).astype(int)
+
+            # --- Update UI ---
+            self.lbl_direct_R.setText(f"R Direto: {self.direct_R}")
+            self.lbl_direct_G.setText(f"G Direto: {self.direct_G}")
+            self.lbl_direct_B.setText(f"B Direto: {self.direct_B}")
+            self.update_status("Cálculo de RGB direto concluído.")
+
+        except Exception as e:
+            QMessageBox.critical(self, "Erro de Cálculo", f"Falha no cálculo direto de RGB: {e}")
+            traceback.print_exc()
 
 
     def _update_cie_calc_button_state(self):
