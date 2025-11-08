@@ -1,4 +1,4 @@
-
+# Merged Code - Spectrometer & LED Control with R Calculation
 
 import sys
 import numpy as np
@@ -64,7 +64,7 @@ def load_spectrum_data(filepath, skip_header_rows=0, manual_delimiter=None):
                     dialect = csv.Sniffer().sniff(sample)
                     delimiter = dialect.delimiter
                     f.seek(0) # Go back to the start
-                    print(f"Detected delimiter: '{delimiter}'")
+                    print(f"Detected delimiter: '{delimiter}')")
                 except csv.Error:
                     print("Could not sniff CSV dialect, assuming comma delimiter.")
                     delimiter = ','
@@ -315,7 +315,7 @@ class CombinedApp(QMainWindow):
                 return # Don't raise exception, allow app to run
 
             self.spec = sb.Spectrometer(self.devices[0])
-            default_integration_time_us = float(self.last_measured_integration_time_ms * 1000)
+            default_integration_time_us = int(self.last_measured_integration_time_ms * 1000)
             # Set integration time using the method
             self.spec.integration_time_micros(default_integration_time_us)
             self.wavelengths = self.spec.wavelengths()
@@ -651,11 +651,22 @@ class CombinedApp(QMainWindow):
         self.btn_calculate.clicked.connect(self.perform_calculation)
         calc_buttons_layout.addWidget(self.btn_calculate)
 
+        # New "Load R Data" button
+        self.btn_load_r = QPushButton("Load R Data")
+        self.btn_load_r.clicked.connect(self.load_response_r)
+        calc_buttons_layout.addWidget(self.btn_load_r)
+
+
         self.btn_save_r = QPushButton("Save Calculated R Data")
         self.btn_save_r.clicked.connect(self.save_response_r)
-        self.btn_save_r.setEnabled(False) # Disable until calculation is done
+        self.btn_save_r.setEnabled(False) # Disable until calculation is done or loaded
         calc_buttons_layout.addWidget(self.btn_save_r)
         calc_buttons_layout.addStretch()
+
+        # Label to indicate loaded R file
+        self.lbl_loaded_r_file = QLabel("R Data: - (None Loaded)")
+        self.lbl_loaded_r_file.setWordWrap(True)
+        input_layout.addWidget(self.lbl_loaded_r_file)
 
 
         # --- Plot Area (Matplotlib - 2 subplots) ---
@@ -1313,16 +1324,49 @@ class CombinedApp(QMainWindow):
             self.calculated_R_w = None
             self.calculated_R_values = None
             self.btn_save_r.setEnabled(False)
+            self.lbl_loaded_r_file.setText("R Data: - (Calculation Failed)")
         else:
             self.calculated_R_w = response_w
             self.calculated_R_values = response_R
             self.btn_save_r.setEnabled(True)
+            self.lbl_loaded_r_file.setText("R Data: Calculated Successfully")
             self.update_status("R calculation successful.")
             QMessageBox.information(self, "Calculation Complete", "Response Factor R calculated successfully!")
 
         # --- Update Plot ---
         self._update_calc_plot(non_cal_w, non_cal_counts, dark_counts, cal_w, cal_power) # Pass input data for top plot
         self._update_inverse_calc_button_state() # Check if inverse calc button can be enabled
+
+
+    def load_response_r(self):
+        """Loads a previously saved Response Factor R file."""
+        filepath, _ = QFileDialog.getOpenFileName(
+            self, "Load Response Factor R File", "", "R Data Files (*.csv *.txt);;All Files (*)")
+        if filepath:
+            # Get the number of header rows to skip and the manual delimiter
+            skip_rows = self.spin_skip_header.value() # Use the same skip/delimiter settings as other loads
+            manual_delim = self.line_delimiter.text()
+            if manual_delim == "": manual_delim = None # Pass None if the box is empty
+
+            # Load using the standard spectrum data loader (expects 2 columns)
+            w, r_values = load_spectrum_data(filepath, skip_header_rows=skip_rows, manual_delimiter=manual_delim)
+
+            if w is not None and r_values is not None:
+                self.calculated_R_w = w
+                self.calculated_R_values = r_values
+                self.btn_save_r.setEnabled(True) # Enable save button if data is loaded
+                self.lbl_loaded_r_file.setText(f"R Data: Loaded from file ({os.path.basename(filepath)})")
+                self.update_status(f"Loaded Response Factor R file: {os.path.basename(filepath)} ({len(w)} points), skipped {skip_rows} rows.")
+                self._update_calc_plot() # Update plot to show loaded R
+                self._update_inverse_calc_button_state() # Check if inverse calc button can be enabled
+            else:
+                 # Error message is shown by load_spectrum_data
+                 self.calculated_R_w = None
+                 self.calculated_R_values = None
+                 self.btn_save_r.setEnabled(False)
+                 self.lbl_loaded_r_file.setText("R Data: - (Load Failed)")
+                 self._update_calc_plot() # Update plot to show load failed
+                 self._update_inverse_calc_button_state() # Check if inverse calc button can be enabled
 
 
     def _update_calc_plot(self, non_cal_w=None, non_cal_counts=None, dark_counts=None, cal_w=None, cal_power=None):
@@ -1376,7 +1420,7 @@ class CombinedApp(QMainWindow):
             ax2.set_xlabel("Wavelength (nm)")
             plot_available_r = True
         else:
-            ax2.text(0.5, 0.5, "Perform Calculation to see R", horizontalalignment='center', verticalalignment='center', transform=ax2.transAxes)
+            ax2.text(0.5, 0.5, "Perform Calculation or Load R Data", horizontalalignment='center', verticalalignment='center', transform=ax2.transAxes)
             ax2.set_xlabel("Wavelength (nm)")
 
 
@@ -1406,8 +1450,9 @@ class CombinedApp(QMainWindow):
             QMessageBox.warning(self, "Calculation Error", "No *last acquired* dark spectrum available. Acquire one in the Spectrometer tab.")
             self.update_status("Inverse Calculation Error: Last acquired dark spectrum missing.")
             return
+        # R data can now be calculated OR loaded
         if self.calculated_R_w is None or self.calculated_R_values is None:
-            QMessageBox.warning(self, "Calculation Error", "Response Factor R has not been calculated. Calculate it in the 'R Calculation & Graphs' tab.")
+            QMessageBox.warning(self, "Calculation Error", "Response Factor R has not been calculated or loaded. Calculate it or load a saved file in the 'R Calculation & Graphs' tab.")
             self.update_status("Inverse Calculation Error: R factor missing.")
             return
         if self.last_measured_integration_time_ms <= 0:
@@ -1525,6 +1570,7 @@ class CombinedApp(QMainWindow):
             except Exception as e:
                 QMessageBox.critical(self, "Save Error", f"An error occurred while saving the file: {e}")
                 self.update_status(f"Error saving R data: {str(e)}")
+
 
     def save_calculated_calibrated_spectrum(self):
         """Saves the calculated calibrated spectrum data to a CSV or TXT file."""
