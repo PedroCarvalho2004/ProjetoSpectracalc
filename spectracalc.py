@@ -343,6 +343,23 @@ def calculate_response_factor(non_cal_w, non_cal_counts, dark_counts, cal_power_
         traceback.print_exc()
         return None, None
 
+# Helper function for CIELAB f(t) transformation
+def cielab_f(t):
+    """CIELAB f(t) transformation function."""
+    delta = 6/29
+    if t > delta**3:
+        return t**(1/3)
+    else:
+        return (t / (3 * delta**2)) + (4/29)
+
+# Helper function for sRGB gamma correction
+def srgb_gamma_correction(c_linear):
+    """Applies sRGB gamma correction to a linear color component (0-1 range)."""
+    if c_linear <= 0.0031308:
+        return 12.92 * c_linear
+    else:
+        return 1.055 * (c_linear**(1/2.4)) - 0.055
+
 # === Main Application Class ===
 
 class CombinedApp(QMainWindow):
@@ -355,11 +372,16 @@ class CombinedApp(QMainWindow):
         # --- Set Window Icon ---
         # Replace 'path/to/your/icon.png' with the actual path to your icon file.
         # The icon file should be in a format like .png, .ico, .svg, etc.
-        # Make sure the path is correct for where you are running the script.
+        # Use forward slashes (/) or raw strings (r'...') for paths on Windows
         try:
-            self.setWindowIcon(QIcon('C:/Users/gabri/OneDrive/Desktop/codigo python spectrometro/logofinal'))
+            # Example using forward slashes:
+            self.setWindowIcon(QIcon('C:/Users/gabri/Downloads/logo.png')) # Assuming 'logo.png' is the icon file name
+
+            # Example using a raw string (alternative):
+            # self.setWindowIcon(QIcon(r'C:\Users\gabri\Downloads\logo.png')) # Assuming 'logo.png' is the icon file name
+
         except Exception as e:
-            print(f"Warning: Could not set window icon: {e}")
+            print(f"Warning: Could not set window icon. Make sure the path and filename are correct: {e}")
             # Application will still run without an icon
 
 
@@ -390,11 +412,18 @@ class CombinedApp(QMainWindow):
         self.cie_input_w = None
         self.cie_input_power = None # Assuming loaded file is W/nm
 
+        # Calculated Color Values
         self.calculated_X = None
         self.calculated_Y = None
         self.calculated_Z = None
         self.calculated_x = None # chromaticity x
         self.calculated_y = None # chromaticity y
+        self.calculated_L = None # CIELAB L*
+        self.calculated_a = None # CIELAB a*
+        self.calculated_b = None # CIELAB b*
+        self.calculated_R_srgb = None # sRGB R (0-255)
+        self.calculated_G_srgb = None # sRGB G (0-255)
+        self.calculated_B_srgb = None # sRGB B (0-255)
 
 
         # --- Hardware ---
@@ -405,7 +434,7 @@ class CombinedApp(QMainWindow):
         self.spectrometer_connected = False
 
         # --- Setup UI ---
-        self.setWindowTitle("SpectraCalc v1.2") # Updated version
+        self.setWindowTitle("Spectrometer, LED Control, R Calculation & CIE XYZ v3.3") # Updated version
         self.setGeometry(100, 100, 1200, 900) # Adjusted size for new tab
 
         # Central Widget and Main Layout
@@ -435,11 +464,38 @@ class CombinedApp(QMainWindow):
         self.tab_widget.addTab(self.led_tab, "LED Control")
         self.tab_widget.addTab(self.spec_tab, "Spectrometer")
         self.tab_widget.addTab(self.calc_tab, "R Calculation & Graphs")
-        self.tab_widget.addTab(self.cie_tab, "CIE XYZ Calculation") # Add new tab
+        self.tab_widget.addTab(self.cie_tab, "CIE XYZ / LAB / sRGB") # Updated tab title
 
         # --- Populate Tabs ---
         self._create_led_tab()
         self._create_spec_tab()
+        # Moved _update_inverse_calc_plot definition here
+        def _update_inverse_calc_plot(self):
+            """Updates the Matplotlib plot for the calculated calibrated spectrum."""
+            if not hasattr(self, 'inverse_calc_plot_ax'): return # Plot not ready yet
+
+            self.inverse_calc_plot_ax.cla() # Clear previous plots
+
+            if self.calculated_calibrated_w is not None and self.calculated_calibrated_power is not None:
+                self.inverse_calc_plot_ax.plot(self.calculated_calibrated_w, self.calculated_calibrated_power, label='Calculated Calibrated Spectrum', color='purple')
+                self.inverse_calc_plot_ax.set_ylabel("Power (W/nm)")
+                self.inverse_calc_plot_ax.legend(fontsize='small')
+                self.inverse_calc_plot_ax.grid(True)
+            else:
+                self.inverse_calc_plot_ax.text(0.5, 0.5, "Calculate Calibrated Spectrum", horizontalalignment='center', verticalalignment='center', transform=self.inverse_calc_plot_ax.transAxes)
+
+            self.inverse_calc_plot_ax.set_xlabel("Wavelength (nm)")
+            self.inverse_calc_plot_ax.set_title("Calculated Calibrated Spectrum")
+
+            try:
+                 self.inverse_calc_plot_figure.tight_layout() # Adjust layout
+            except Exception as e:
+                 print(f"Warning: tight_layout failed on inverse calc plot: {e}") # Can sometimes fail with empty plots
+
+            self.inverse_calc_plot_canvas.draw() # Redraw the canvas
+        # Bind the method to the instance
+        self._update_inverse_calc_plot = _update_inverse_calc_plot.__get__(self, CombinedApp)
+
         self._create_calc_tab()
         self._create_cie_tab() # Populate new tab
 
@@ -650,6 +706,32 @@ class CombinedApp(QMainWindow):
         # Initialize plot views
         self._update_spec_plot()
         self._update_inverse_calc_plot() # Initialize inverse calc plot
+
+
+    # Moved _update_inverse_calc_plot definition here to ensure it's defined before being called in _create_spec_tab
+    def _update_inverse_calc_plot(self):
+        """Updates the Matplotlib plot for the calculated calibrated spectrum."""
+        if not hasattr(self, 'inverse_calc_plot_ax'): return # Plot not ready yet
+
+        self.inverse_calc_plot_ax.cla() # Clear previous plots
+
+        if self.calculated_calibrated_w is not None and self.calculated_calibrated_power is not None:
+            self.inverse_calc_plot_ax.plot(self.calculated_calibrated_w, self.calculated_calibrated_power, label='Calculated Calibrated Spectrum', color='purple')
+            self.inverse_calc_plot_ax.set_ylabel("Power (W/nm)")
+            self.inverse_calc_plot_ax.legend(fontsize='small')
+            self.inverse_calc_plot_ax.grid(True)
+        else:
+            self.inverse_calc_plot_ax.text(0.5, 0.5, "Calculate Calibrated Spectrum", horizontalalignment='center', verticalalignment='center', transform=self.inverse_calc_plot_ax.transAxes)
+
+        self.inverse_calc_plot_ax.set_xlabel("Wavelength (nm)")
+        self.inverse_calc_plot_ax.set_title("Calculated Calibrated Spectrum")
+
+        try:
+             self.inverse_calc_plot_figure.tight_layout() # Adjust layout
+        except Exception as e:
+             print(f"Warning: tight_layout failed on inverse calc plot: {e}") # Can sometimes fail with empty plots
+
+        self.inverse_calc_plot_canvas.draw() # Redraw the canvas
 
 
     def _create_calc_tab(self):
@@ -863,9 +945,10 @@ class CombinedApp(QMainWindow):
         # Initialize plot view
         self._update_calc_plot()
 
+
     def _create_cie_tab(self):
         layout = QVBoxLayout(self.cie_tab)
-        cie_group = QGroupBox("CIE XYZ Color Calculation")
+        cie_group = QGroupBox("CIE XYZ, L*a*b*, and sRGB Calculation") # Updated title
         cie_layout = QVBoxLayout(cie_group)
         layout.addWidget(cie_group)
 
@@ -959,7 +1042,7 @@ class CombinedApp(QMainWindow):
 
         # --- Calculation Button ---
         calc_button_layout = QHBoxLayout()
-        self.btn_calculate_xyz = QPushButton("Calculate CIE XYZ")
+        self.btn_calculate_xyz = QPushButton("Calculate Color Values") # Updated button text
         self.btn_calculate_xyz.clicked.connect(self.calculate_xyz)
         self.btn_calculate_xyz.setEnabled(False) # Enabled when input spectrum and CMFs are available
         calc_button_layout.addWidget(self.btn_calculate_xyz)
@@ -991,8 +1074,31 @@ class CombinedApp(QMainWindow):
         xy_layout.addStretch()
         results_layout.addLayout(xy_layout)
 
+        # CIELAB Results (New)
+        lab_layout = QHBoxLayout()
+        self.lbl_L = QLabel("L*:")
+        self.lbl_a = QLabel("a*:")
+        self.lbl_b = QLabel("b*:")
+        lab_layout.addWidget(self.lbl_L)
+        lab_layout.addWidget(self.lbl_a)
+        lab_layout.addWidget(self.lbl_b)
+        lab_layout.addStretch()
+        results_layout.addLayout(lab_layout)
+
+        # sRGB Results (New)
+        rgb_layout = QHBoxLayout()
+        self.lbl_R_srgb = QLabel("sRGB R:")
+        self.lbl_G_srgb = QLabel("sRGB G:")
+        self.lbl_B_srgb = QLabel("sRGB B:")
+        rgb_layout.addWidget(self.lbl_R_srgb)
+        rgb_layout.addWidget(self.lbl_G_srgb)
+        rgb_layout.addWidget(self.lbl_B_srgb)
+        rgb_layout.addStretch()
+        results_layout.addLayout(rgb_layout)
+
+
         # --- Plot Area (Matplotlib) ---
-        cie_plot_group = QGroupBox("Data for XYZ Calculation")
+        cie_plot_group = QGroupBox("Data for Color Calculation") # Updated title
         cie_plot_layout = QVBoxLayout(cie_plot_group)
         layout.addWidget(cie_plot_group, stretch=1)
 
@@ -1873,31 +1979,6 @@ class CombinedApp(QMainWindow):
         self._update_inverse_calc_plot()
 
 
-    def _update_inverse_calc_plot(self):
-        """Updates the Matplotlib plot for the calculated calibrated spectrum."""
-        if not hasattr(self, 'inverse_calc_plot_ax'): return # Plot not ready yet
-
-        self.inverse_calc_plot_ax.cla() # Clear previous plots
-
-        if self.calculated_calibrated_w is not None and self.calculated_calibrated_power is not None:
-            self.inverse_calc_plot_ax.plot(self.calculated_calibrated_w, self.calculated_calibrated_power, label='Calculated Calibrated Spectrum', color='purple')
-            self.inverse_calc_plot_ax.set_ylabel("Power (W/nm)")
-            self.inverse_calc_plot_ax.legend(fontsize='small')
-            self.inverse_calc_plot_ax.grid(True)
-        else:
-            self.inverse_calc_plot_ax.text(0.5, 0.5, "Calculate Calibrated Spectrum", horizontalalignment='center', verticalalignment='center', transform=self.inverse_calc_plot_ax.transAxes)
-
-        self.inverse_calc_plot_ax.set_xlabel("Wavelength (nm)")
-        self.inverse_calc_plot_ax.set_title("Calculated Calibrated Spectrum")
-
-        try:
-             self.inverse_calc_plot_figure.tight_layout() # Adjust layout
-        except Exception as e:
-             print(f"Warning: tight_layout failed on inverse calc plot: {e}") # Can sometimes fail with empty plots
-
-        self.inverse_calc_plot_canvas.draw() # Redraw the canvas
-
-
     def save_response_r(self):
         """Saves the calculated R values to a CSV or TXT file."""
         if self.calculated_R_w is None or self.calculated_R_values is None:
@@ -2072,8 +2153,8 @@ class CombinedApp(QMainWindow):
 
 
     def calculate_xyz(self):
-        """Calculates CIE XYZ and xy chromaticity from input spectrum and CMFs."""
-        self.update_status("Calculating CIE XYZ...")
+        """Calculates CIE XYZ, xy chromaticity, CIELAB, and sRGB from input spectrum and CMFs."""
+        self.update_status("Calculating CIE values...") # Updated status text
         QApplication.processEvents()
 
         # --- Get Input Spectrum Data ---
@@ -2084,11 +2165,23 @@ class CombinedApp(QMainWindow):
         if input_w is None or input_power is None:
             QMessageBox.warning(self, "Calculation Error", "No input spectrum available for CIE calculation. Please load a spectrum file or use the calculated calibrated spectrum.")
             self.update_status("CIE Calculation Error: Input spectrum missing.")
+            # Clear previous results on failure
+            self.calculated_X = self.calculated_Y = self.calculated_Z = None
+            self.calculated_x = self.calculated_y = None
+            self.calculated_L = self.calculated_a = self.calculated_b = None
+            self.calculated_R_srgb = self.calculated_G_srgb = self.calculated_B_srgb = None
+            self._update_cie_results_display() # Update display to show cleared values
             return
 
         if self.cmf_w is None or self.cmf_x_bar is None or self.cmf_y_bar is None or self.cmf_z_bar is None:
             QMessageBox.warning(self, "Calculation Error", "CIE CMF data not loaded. Load a CMF file.")
             self.update_status("CIE Calculation Error: CMF data missing.")
+            # Clear previous results on failure
+            self.calculated_X = self.calculated_Y = self.calculated_Z = None
+            self.calculated_x = self.calculated_y = None
+            self.calculated_L = self.calculated_a = self.calculated_b = None
+            self.calculated_R_srgb = self.calculated_G_srgb = self.calculated_B_srgb = None
+            self._update_cie_results_display() # Update display to show cleared values
             return
 
         try:
@@ -2102,11 +2195,9 @@ class CombinedApp(QMainWindow):
                 # Clear previous results
                 self.calculated_X = self.calculated_Y = self.calculated_Z = None
                 self.calculated_x = self.calculated_y = None
-                self.lbl_X.setText("X:")
-                self.lbl_Y.setText("Y:")
-                self.lbl_Z.setText("Z:")
-                self.lbl_x.setText("x:")
-                self.lbl_y.setText("y:")
+                self.calculated_L = self.calculated_a = self.calculated_b = None
+                self.calculated_R_srgb = self.calculated_G_srgb = self.calculated_B_srgb = None
+                self._update_cie_results_display() # Update display to show cleared values
                 return
 
             # --- Create Common Wavelength Grid (1nm steps) ---
@@ -2127,11 +2218,9 @@ class CombinedApp(QMainWindow):
                  # Clear previous results
                  self.calculated_X = self.calculated_Y = self.calculated_Z = None
                  self.calculated_x = self.calculated_y = None
-                 self.lbl_X.setText("X:")
-                 self.lbl_Y.setText("Y:")
-                 self.lbl_Z.setText("Z:")
-                 self.lbl_x.setText("x:")
-                 self.lbl_y.setText("y:")
+                 self.calculated_L = self.calculated_a = self.calculated_b = None
+                 self.calculated_R_srgb = self.calculated_G_srgb = self.calculated_B_srgb = None
+                 self._update_cie_results_display() # Update display to show cleared values
                  return
 
 
@@ -2149,56 +2238,164 @@ class CombinedApp(QMainWindow):
             Y = np.trapz(interp_power * interp_y_bar, common_w)
             Z = np.trapz(interp_power * interp_z_bar, common_w)
 
-            # Normalization factor for Y (Luminous Flux) - typically 683 W/lm at 555nm
-            # However, the standard CIE XYZ calculation doesn't inherently include this factor
-            # unless converting to Luminous Flux (lumens). For just XYZ tristimulus values,
-            # the integration is usually sufficient. If a specific normalization is needed
-            # (e.g., for a standard illuminant or total flux), it would be applied here.
-            # For now, we perform the standard integration.
+            # --- Store XYZ Results ---
+            self.calculated_X = X
+            self.calculated_Y = Y
+            self.calculated_Z = Z
 
             # --- Calculate Chromaticity Coordinates ---
             sum_XYZ = X + Y + Z
             if sum_XYZ > 1e-12: # Avoid division by zero or near-zero
                 x = X / sum_XYZ
                 y = Y / sum_XYZ
+                # z = Z / sum_XYZ # z = 1 - x - y
             else:
                 x = float('nan') # Not a Number
                 y = float('nan')
 
-            # --- Store Results ---
-            self.calculated_X = X
-            self.calculated_Y = Y
-            self.calculated_Z = Z
+            # --- Store xy Results ---
             self.calculated_x = x
             self.calculated_y = y
 
-            # --- Update Display Labels ---
-            self.lbl_X.setText(f"X: {X:.4f}")
-            self.lbl_Y.setText(f"Y: {Y:.4f}")
-            self.lbl_Z.setText(f"Z: {Z:.4f}")
-            self.lbl_x.setText(f"x: {x:.4f}")
-            self.lbl_y.setText(f"y: {y:.4f}")
+            # --- Calculate CIELAB ---
+            # Reference white point (D65 Illuminant, 2 degree observer)
+            # These values are standard for D65.
+            Xn_d65 = 95.047
+            Yn_d65 = 100.000
+            Zn_d65 = 108.883
 
-            self.update_status("CIE XYZ calculation successful.")
-            QMessageBox.information(self, "Calculation Complete", f"CIE XYZ calculated:\nX={X:.4f}, Y={Y:.4f}, Z={Z:.4f}\nx={x:.4f}, y={y:.4f}")
+            # Normalize XYZ values by the reference white point
+            X_norm = X / Xn_d65
+            Y_norm = Y / Yn_d65
+            Z_norm = Z / Zn_d65
+
+            # Apply the f(t) transformation
+            fx = cielab_f(X_norm)
+            fy = cielab_f(Y_norm)
+            fz = cielab_f(Z_norm)
+
+            # Calculate L*, a*, b*
+            L = 116 * fy - 16
+            a = 500 * (fx - fy)
+            b = 200 * (fy - fz)
+
+            # --- Store CIELAB Results ---
+            self.calculated_L = L
+            self.calculated_a = a
+            self.calculated_b = b
+
+
+            # --- Calculate sRGB (based on chromaticity and fixed luminance Y=100) ---
+            # Reconstruct XYZ values assuming a fixed luminance (Y=100) but the measured chromaticity
+            X_srgb_input = float('nan')
+            Y_srgb_input = 100.0 # Fixed luminance for sRGB calculation
+            Z_srgb_input = float('nan')
+
+            if not np.isnan(x) and not np.isnan(y) and y > 1e-12: # Ensure valid chromaticity and non-zero y
+                 X_srgb_input = (x / y) * Y_srgb_input
+                 Z_srgb_input = ((1 - x - y) / y) * Y_srgb_input
+            else:
+                 # If chromaticity is invalid, sRGB is also invalid
+                 self.calculated_R_srgb = float('nan')
+                 self.calculated_G_srgb = float('nan')
+                 self.calculated_B_srgb = float('nan')
+                 self._update_cie_results_display()
+                 self.update_status("CIE Calculation Warning: Invalid chromaticity for sRGB calculation.")
+                 QMessageBox.warning(self, "Calculation Warning", "Invalid chromaticity coordinates (x, y) for sRGB calculation. Check input data and CMFs.")
+                 # Skip the rest of the sRGB calculation
+                 return
+
+
+            # Convert XYZ (D65) to linear sRGB
+            # Standard transformation matrix
+            M = np.array([
+                [ 3.2406, -1.5372, -0.4986],
+                [-0.9689,  1.8758,  0.0415],
+                [ 0.0557, -0.2040,  1.0570]
+            ])
+
+            # Create a column vector from the reconstructed XYZ values (scaled to 0-100 range)
+            XYZ_srgb_vector = np.array([[X_srgb_input], [Y_srgb_input], [Z_srgb_input]])
+
+            # The sRGB matrix expects input XYZ normalized to the range 0-100.
+            # Our reconstructed XYZ is already in this range (Y=100), so we normalize by 100.
+            XYZ_srgb_normalized = XYZ_srgb_vector / 100.0 # Normalize to 0-1 range relative to white point
+
+            # Calculate linear RGB (0-1 range)
+            linear_RGB = np.dot(M, XYZ_srgb_normalized)
+
+            # Extract individual linear components
+            R_linear = linear_RGB[0, 0]
+            G_linear = linear_RGB[1, 0]
+            B_linear = linear_RGB[2, 0]
+
+            # Apply sRGB gamma correction and clamp to 0-1 range
+            R_srgb_norm = max(0, min(1, srgb_gamma_correction(R_linear)))
+            G_srgb_norm = max(0, min(1, srgb_gamma_correction(G_linear)))
+            B_srgb_norm = max(0, min(1, srgb_gamma_correction(B_linear)))
+
+            # Scale to 0-255 range and convert to integer
+            R_srgb_255 = round(R_srgb_norm * 255)
+            G_srgb_255 = round(G_srgb_norm * 255)
+            B_srgb_255 = round(B_srgb_norm * 255)
+
+            # --- Store sRGB Results ---
+            self.calculated_R_srgb = R_srgb_255
+            self.calculated_G_srgb = G_srgb_255
+            self.calculated_B_srgb = B_srgb_255
+
+
+            # --- Update Display Labels ---
+            self._update_cie_results_display() # Call helper to update all result labels
+
+            self.update_status("CIE, L*a*b*, and sRGB calculations successful.")
+            QMessageBox.information(self, "Calculation Complete",
+                                    f"CIE XYZ: X={X:.4f}, Y={Y:.4f}, Z={Z:.4f}\n"
+                                    f"Chromaticity: x={x:.4f}, y={y:.4f}\n"
+                                    f"CIELAB: L*={L:.4f}, a*={a:.4f}, b*={b:.4f}\n"
+                                    f"sRGB (Y=100): R={R_srgb_255}, G={G_srgb_255}, B={B_srgb_255}") # Updated message
+
 
         except Exception as e:
-            print(f"Error during CIE XYZ calculation: {e}")
+            print(f"Error during CIE calculation: {e}")
             import traceback
             traceback.print_exc()
-            QMessageBox.critical(self, "Calculation Error", f"CIE XYZ calculation failed: {str(e)}")
-            self.update_status(f"CIE Calculation Failed: {str(e)}")
+            QMessageBox.critical(self, "Calculation Error", f"Color calculation failed: {str(e)}")
+            self.update_status(f"Color Calculation Failed: {str(e)}")
             # Clear results on failure
             self.calculated_X = self.calculated_Y = self.calculated_Z = None
             self.calculated_x = self.calculated_y = None
-            self.lbl_X.setText("X:")
-            self.lbl_Y.setText("Y:")
-            self.lbl_Z.setText("Z:")
-            self.lbl_x.setText("x:")
-            self.lbl_y.setText("y:")
+            self.calculated_L = self.calculated_a = self.calculated_b = None
+            self.calculated_R_srgb = self.calculated_G_srgb = self.calculated_B_srgb = None
+            self._update_cie_results_display() # Update display to show cleared values
+
 
         # --- Update Plot ---
         self._update_cie_plot()
+
+    def _update_cie_results_display(self):
+         """Updates all the result labels in the CIE tab."""
+         # Update XYZ and xy
+         self.lbl_X.setText(f"X: {self.calculated_X:.4f}" if self.calculated_X is not None else "X:")
+         self.lbl_Y.setText(f"Y: {self.calculated_Y:.4f}" if self.calculated_Y is not None else "Y:")
+         self.lbl_Z.setText(f"Z: {self.calculated_Z:.4f}" if self.calculated_Z is not None else "Z:")
+         self.lbl_x.setText(f"x: {self.calculated_x:.4f}" if self.calculated_x is not None and not np.isnan(self.calculated_x) else "x:")
+         self.lbl_y.setText(f"y: {self.calculated_y:.4f}" if self.calculated_y is not None and not np.isnan(self.calculated_y) else "y:")
+
+         # Update CIELAB
+         self.lbl_L.setText(f"L*: {self.calculated_L:.4f}" if self.calculated_L is not None else "L*:")
+         self.lbl_a.setText(f"a*: {self.calculated_a:.4f}" if self.calculated_a is not None else "a*:")
+         self.lbl_b.setText(f"b*: {self.calculated_b:.4f}" if self.calculated_b is not None else "b*:")
+
+         # Update sRGB
+         # Handle potential NaN values from sRGB calculation
+         r_text = str(self.calculated_R_srgb) if self.calculated_R_srgb is not None and not np.isnan(self.calculated_R_srgb) else "-"
+         g_text = str(self.calculated_G_srgb) if self.calculated_G_srgb is not None and not np.isnan(self.calculated_G_srgb) else "-"
+         b_text = str(self.calculated_B_srgb) if self.calculated_B_srgb is not None and not np.isnan(self.calculated_B_srgb) else "-"
+
+         self.lbl_R_srgb.setText(f"sRGB R: {r_text}")
+         self.lbl_G_srgb.setText(f"sRGB G: {g_text}")
+         self.lbl_B_srgb.setText(f"sRGB B: {b_text}")
 
 
     def _update_cie_plot(self):
@@ -2324,3 +2521,4 @@ if __name__ == "__main__":
     window = CombinedApp()
     window.show()
     sys.exit(app.exec_())
+
