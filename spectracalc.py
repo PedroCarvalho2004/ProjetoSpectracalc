@@ -7,6 +7,7 @@ import io
 from datetime import datetime
 import time # For delays if needed
 import csv # Import the csv module
+import traceback # For detailed error printing
 
 # --- PyQt5 Imports ---
 from PyQt5.QtWidgets import (
@@ -339,7 +340,6 @@ def calculate_response_factor(non_cal_w, non_cal_counts, dark_counts, cal_power_
 
     except Exception as e:
         print(f"Error during response factor calculation: {e}")
-        import traceback
         traceback.print_exc()
         return None, None
 
@@ -1482,6 +1482,10 @@ class CombinedApp(QMainWindow):
 
 
     def save_last_measured_spectrum(self):
+        """
+        Saves the last measured spectrum. If a dark spectrum is available,
+        it saves the dark-subtracted data. Otherwise, it saves the raw data.
+        """
         if self.measured_spectrum_counts is None or self.wavelengths is None:
             QMessageBox.warning(self, "Save Error", "No measured spectrum data available to save.")
             return
@@ -1492,11 +1496,29 @@ class CombinedApp(QMainWindow):
 
         if file_path:
             try:
-                # Save raw counts (not dark subtracted, unless you want that)
-                data_to_save = self.measured_spectrum_counts
+                # --- MODIFICATION START ---
+                # Check if a valid dark spectrum is available for subtraction
+                is_dark_subtracted = False
+                if self.dark_spectrum_counts is not None and len(self.dark_spectrum_counts) == len(self.measured_spectrum_counts):
+                    data_to_save = np.maximum(self.measured_spectrum_counts - self.dark_spectrum_counts, 0)
+                    is_dark_subtracted = True
+                    print("Saving dark-subtracted spectrum.")
+                else:
+                    # If no dark spectrum, save the raw measured counts
+                    data_to_save = self.measured_spectrum_counts
+                    print("No valid dark spectrum found. Saving raw measured spectrum.")
+                    if self.dark_spectrum_counts is None:
+                         QMessageBox.information(self, "Save Info", "No dark spectrum was captured. Saving raw measurement data.")
+                    else: # Length mismatch case
+                         QMessageBox.warning(self, "Save Warning", "Dark spectrum and measured spectrum have different lengths. Saving raw measurement data.")
 
-                # Add header including integration time
-                header_info = f"Wavelength(nm),Intensity(counts)\nIntegrationTime(ms): {self.last_measured_integration_time_ms:.6f}"
+
+                # Add header including integration time and dark subtraction status
+                header_info = (f"Wavelength(nm),Intensity(counts)\n"
+                               f"IntegrationTime(ms): {self.last_measured_integration_time_ms:.6f}\n"
+                               f"DarkSubtracted: {is_dark_subtracted}")
+                # --- MODIFICATION END ---
+
 
                 # Determine delimiter based on extension
                 if file_path.lower().endswith('.txt'):
@@ -2023,7 +2045,6 @@ class CombinedApp(QMainWindow):
 
         except Exception as e:
             print(f"Error during inverse calculation: {e}")
-            import traceback
             traceback.print_exc()
             QMessageBox.critical(self, "Calculation Error", f"Calibrated spectrum calculation failed: {str(e)}")
             self.update_status(f"Inverse Calculation Failed: {str(e)}")
@@ -2481,7 +2502,6 @@ class CombinedApp(QMainWindow):
 
         except Exception as e:
             print(f"Error during CIE calculation: {e}")
-            import traceback
             traceback.print_exc()
             QMessageBox.critical(self, "Calculation Error", f"Color calculation failed: {str(e)}")
             self.update_status(f"Color Calculation Failed: {str(e)}")
@@ -2644,4 +2664,3 @@ if __name__ == "__main__":
     window = CombinedApp()
     window.show()
     sys.exit(app.exec_())
-
