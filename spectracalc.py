@@ -36,6 +36,7 @@ def load_spectrum_data(filepath, skip_header_rows=0, manual_delimiter=None):
     Assumes the file has columns: Wavelength, Value.
     Skips a specified number of header rows and then reads data rows,
     filtering for rows with exactly two columns that can be converted to float.
+    Handles comma decimal separators by replacing them with dots before conversion.
     Provides detailed console output for problematic lines.
 
     Args:
@@ -88,9 +89,13 @@ def load_spectrum_data(filepath, skip_header_rows=0, manual_delimiter=None):
 
                 if len(cleaned_row) == 2: # Check if the row has exactly two columns after stripping
                     try:
+                        # Replace comma decimal separator with dot before converting to float
+                        wavelength_str = cleaned_row[0].replace(',', '.')
+                        value_str = cleaned_row[1].replace(',', '.')
+
                         # Try to convert both columns to float
-                        wavelength = float(cleaned_row[0])
-                        value = float(cleaned_row[1])
+                        wavelength = float(wavelength_str)
+                        value = float(value_str)
                         data_rows.append([wavelength, value])
                     except (ValueError, TypeError):
                         # If conversion fails, it's not a valid data row, store info and skip
@@ -143,6 +148,7 @@ def load_cmf_data(filepath, skip_header_rows=0, manual_delimiter=None):
     """
     Loads CIE Color Matching Function data (Wavelength, x_bar, y_bar, z_bar).
     Assumes columns are in this order (0, 1, 2, 3).
+    Handles comma decimal separators by replacing them with dots before conversion.
     """
     print(f"Attempting to load CMF data from: {filepath} (skipping {skip_header_rows} rows)")
     delimiter = ',' # Default delimiter
@@ -194,7 +200,9 @@ def load_cmf_data(filepath, skip_header_rows=0, manual_delimiter=None):
                 valid_row = True
                 for col_index in range(4): # Process columns 0, 1, 2, 3
                     try:
-                        extracted_values.append(float(cleaned_row[col_index]))
+                        # Replace comma decimal separator with dot before converting to float
+                        value_str = cleaned_row[col_index].replace(',', '.')
+                        extracted_values.append(float(value_str))
                     except (ValueError, TypeError):
                         problem_info = f"Line #{line_num_after_skip} (Conversion Error in Col {col_index}): Content '{row}'"
                         problematic_lines.append(problem_info)
