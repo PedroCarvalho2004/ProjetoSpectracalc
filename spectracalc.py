@@ -1,4 +1,4 @@
-# Merged Code - Spectrometer & LED Control with R Calculation
+# Merged Code - Spectrometer & LED Control & R Calculation & CIE XYZ
 
 import sys
 import numpy as np
@@ -24,7 +24,7 @@ import serial.tools.list_ports
 # --- Plotting Imports ---
 from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib.figure import Figure
-import matplotlib.pyplot as plt # ADDED THIS IMPORT
+import matplotlib.pyplot as plt
 # Using Matplotlib instead of pyqtgraph for consistency
 
 # === Helper Functions ===
@@ -137,6 +137,108 @@ def load_spectrum_data(filepath, skip_header_rows=0, manual_delimiter=None):
         error_message = f"Failed to load data from '{os.path.basename(filepath)}'.\nError: {e}\nCheck file format, delimiter, and the number of header rows to skip."
         QMessageBox.critical(None, "Loading Error", error_message)
         return None, None
+
+# New function to load CMF data (Wavelength, x_bar, y_bar, z_bar)
+def load_cmf_data(filepath, skip_header_rows=0, manual_delimiter=None):
+    """
+    Loads CIE Color Matching Function data (Wavelength, x_bar, y_bar, z_bar).
+    Assumes columns are in this order (0, 1, 2, 3).
+    """
+    print(f"Attempting to load CMF data from: {filepath} (skipping {skip_header_rows} rows)")
+    delimiter = ',' # Default delimiter
+    data_rows = []
+    problematic_lines = []
+
+    try:
+        with open(filepath, 'r', newline='', encoding='utf-8') as f:
+            if manual_delimiter is not None and manual_delimiter != "":
+                delimiter = manual_delimiter
+                print(f"Using manual delimiter: '{delimiter}'")
+            else:
+                try:
+                    sample = f.read(2048)
+                    dialect = csv.Sniffer().sniff(sample)
+                    delimiter = dialect.delimiter
+                    f.seek(0)
+                    print(f"Detected delimiter: '{delimiter}'")
+                except csv.Error:
+                    print("Could not sniff CSV dialect, assuming comma delimiter.")
+                    delimiter = ','
+                    f.seek(0)
+
+            for _ in range(skip_header_rows):
+                try:
+                    next(f)
+                except StopIteration:
+                    print(f"Warning: Reached end of file while skipping {skip_header_rows} header rows.")
+                    break
+
+            reader = csv.reader(f, delimiter=delimiter)
+            line_num_after_skip = skip_header_rows + 1
+            for row in reader:
+                cleaned_row = [col.strip() for col in row]
+
+                if not cleaned_row or not any(cleaned_row): # Skip empty or whitespace-only rows
+                    line_num_after_skip += 1
+                    continue
+
+                # Check if the row has enough columns (at least 4 for Wavelength, x_bar, y_bar, z_bar)
+                if len(cleaned_row) < 4:
+                     problem_info = f"Line #{line_num_after_skip} (Not Enough Columns): Content '{row}' (expected at least 4)"
+                     problematic_lines.append(problem_info)
+                     line_num_after_skip += 1
+                     continue
+
+                # Try to convert the first 4 columns to float
+                extracted_values = []
+                valid_row = True
+                for col_index in range(4): # Process columns 0, 1, 2, 3
+                    try:
+                        extracted_values.append(float(cleaned_row[col_index]))
+                    except (ValueError, TypeError):
+                        problem_info = f"Line #{line_num_after_skip} (Conversion Error in Col {col_index}): Content '{row}'"
+                        problematic_lines.append(problem_info)
+                        valid_row = False
+                        break # Stop processing this row if any of the first 4 columns fail conversion
+
+                if valid_row and extracted_values: # Only add if all conversions succeeded and not empty
+                    data_rows.append(extracted_values)
+
+                line_num_after_skip += 1
+
+        if not data_rows:
+            error_message = f"Failed to load CMF data from '{os.path.basename(filepath)}'.\nError: No valid numeric data rows with at least 4 columns found after skipping {skip_header_rows} header rows."
+            if problematic_lines:
+                 error_message += "\n\nProblematic lines encountered (first 10):"
+                 for i, problem in enumerate(problematic_lines[:10]):
+                      error_message += f"\n- {problem}"
+                 if len(problematic_lines) > 10:
+                      error_message += f"\n... and {len(problematic_lines) - 10} more issues. Check console for full list."
+            else:
+                 error_message += "\nNo data rows found at all."
+
+            print(f"Error: {error_message}")
+            QMessageBox.critical(None, "Loading Error", error_message)
+            return None, None, None, None
+
+        # Convert the collected data rows to a NumPy array
+        data = np.array(data_rows)
+
+        wavelengths = data[:, 0] # Column 0
+        x_bar = data[:, 1]       # Column 1
+        y_bar = data[:, 2]       # Column 2
+        z_bar = data[:, 3]       # Column 3
+
+
+        # Ensure data is sorted by wavelength
+        sort_indices = np.argsort(wavelengths)
+        return wavelengths[sort_indices], x_bar[sort_indices], y_bar[sort_indices], z_bar[sort_indices]
+
+    except Exception as e:
+        print(f"Error loading {filepath}: {e}")
+        error_message = f"Failed to load data from '{os.path.basename(filepath)}'.\nError: {e}\nCheck file format, delimiter, header rows, and column indices."
+        QMessageBox.critical(None, "Loading Error", error_message)
+        return None, None, None, None
 
 
 def calculate_response_factor(non_cal_w, non_cal_counts, dark_counts, cal_power_w, cal_power_values, integration_time_s, start_w, end_w):
@@ -257,6 +359,22 @@ class CombinedApp(QMainWindow):
         self.calculated_calibrated_w = None # Store wavelengths for calculated calibrated spectrum
         self.calculated_calibrated_power = None # Store values for calculated calibrated spectrum
 
+        # Data Storage for CIE XYZ Calculation
+        self.cmf_w = None # CMF Wavelengths
+        self.cmf_x_bar = None # x_bar values
+        self.cmf_y_bar = None # y_bar values
+        self.cmf_z_bar = None # z_bar values
+
+        # Data Storage for CIE input spectrum (if loaded from file)
+        self.cie_input_w = None
+        self.cie_input_power = None # Assuming loaded file is W/nm
+
+        self.calculated_X = None
+        self.calculated_Y = None
+        self.calculated_Z = None
+        self.calculated_x = None # chromaticity x
+        self.calculated_y = None # chromaticity y
+
 
         # --- Hardware ---
         self.spec = None
@@ -266,8 +384,8 @@ class CombinedApp(QMainWindow):
         self.spectrometer_connected = False
 
         # --- Setup UI ---
-        self.setWindowTitle("Spectrometer, LED Control & R Calculation v2.0")
-        self.setGeometry(100, 100, 1100, 850) # Adjusted size
+        self.setWindowTitle("Spectrometer, LED Control, R Calculation & CIE XYZ v3.1") # Updated version
+        self.setGeometry(100, 100, 1200, 900) # Adjusted size for new tab
 
         # Central Widget and Main Layout
         main_widget = QWidget()
@@ -290,16 +408,19 @@ class CombinedApp(QMainWindow):
         self.led_tab = QWidget()
         self.spec_tab = QWidget()
         self.calc_tab = QWidget()
+        self.cie_tab = QWidget() # New CIE tab
 
         # Add tabs
         self.tab_widget.addTab(self.led_tab, "LED Control")
         self.tab_widget.addTab(self.spec_tab, "Spectrometer")
         self.tab_widget.addTab(self.calc_tab, "R Calculation & Graphs")
+        self.tab_widget.addTab(self.cie_tab, "CIE XYZ Calculation") # Add new tab
 
         # --- Populate Tabs ---
         self._create_led_tab()
         self._create_spec_tab()
         self._create_calc_tab()
+        self._create_cie_tab() # Populate new tab
 
 
         # --- Cleanup on Close ---
@@ -320,7 +441,7 @@ class CombinedApp(QMainWindow):
             self.spec.integration_time_micros(default_integration_time_us)
             self.wavelengths = self.spec.wavelengths()
             self.spectrometer_connected = True
-            self.update_status(f"Spectrometer: Connected ({self.devices[0].model}, S/N: {self.devices[0].serial_number}). Default Int Time: {self.last_measured_integration_time_ms} ms")
+            self.update_status(f"Spectrometer: Connected ({self.devices[0].model}, S/N: {self.devices[0].serial_number}). Default Int Time: {self.last_measured_integration_time_ms:.3f} ms") # Show with decimals
             # Enable relevant widgets if needed (done in _create_spec_tab)
             # Update plot with wavelengths if plot exists
             if hasattr(self, 'spec_plot_canvas'):
@@ -612,13 +733,13 @@ class CombinedApp(QMainWindow):
 
         # Integration Time (auto-filled, editable)
         int_time_layout_calc = QVBoxLayout()
-        lbl_int_time_calc = QLabel("Integration Time (seconds):")
+        lbl_int_time_calc = QLabel("Integration Time for R (seconds):") # Clarified label
         self.spin_int_time_calc = QDoubleSpinBox()
         self.spin_int_time_calc.setRange(0.000001, 3600.0) # Wider range, more decimals
         self.spin_int_time_calc.setDecimals(6)
         self.spin_int_time_calc.setSingleStep(0.001)
         self.spin_int_time_calc.setValue(self.last_measured_integration_time_ms / 1000.0) # Default based on spec tab
-        self.spin_int_time_calc.setToolTip("Integration time used for Measured/Dark spectra (in seconds)")
+        self.spin_int_time_calc.setToolTip("Integration time used for Measured/Dark spectra when calculating R (in seconds)")
         int_time_layout_calc.addWidget(lbl_int_time_calc)
         int_time_layout_calc.addWidget(self.spin_int_time_calc)
         settings_grid.addLayout(int_time_layout_calc)
@@ -681,6 +802,153 @@ class CombinedApp(QMainWindow):
 
         # Initialize plot view
         self._update_calc_plot()
+
+    def _create_cie_tab(self):
+        layout = QVBoxLayout(self.cie_tab)
+        cie_group = QGroupBox("CIE XYZ Color Calculation")
+        cie_layout = QVBoxLayout(cie_group)
+        layout.addWidget(cie_group)
+
+        # --- Input Spectrum Selection ---
+        input_spectrum_group = QGroupBox("Input Spectrum (W/nm)")
+        input_spectrum_layout = QVBoxLayout(input_spectrum_group)
+        cie_layout.addWidget(input_spectrum_group)
+
+        # Option to use calculated spectrum
+        use_calculated_layout = QHBoxLayout()
+        self.btn_use_calculated_cie = QPushButton("Use Calculated Calibrated Spectrum")
+        self.btn_use_calculated_cie.clicked.connect(self._use_calculated_spectrum_for_cie)
+        self.btn_use_calculated_cie.setEnabled(False) # Enabled when calibrated spectrum is available
+        self.lbl_cie_input_status = QLabel("Input Spectrum: - (None Selected)")
+        self.lbl_cie_input_status.setWordWrap(True)
+
+        use_calculated_layout.addWidget(self.btn_use_calculated_cie)
+        use_calculated_layout.addWidget(self.lbl_cie_input_status, stretch=1)
+        input_spectrum_layout.addLayout(use_calculated_layout)
+
+        # Option to load from file
+        file_input_layout = QHBoxLayout()
+        lbl_cie_spectrum_file = QLabel("Load Spectrum File (W/nm):")
+        self.line_cie_spectrum_file = QLineEdit()
+        self.btn_browse_cie_spectrum = QPushButton("Browse...")
+        self.btn_browse_cie_spectrum.clicked.connect(self._browse_cie_spectrum_file)
+
+        # Header Rows to Skip for CIE Spectrum File
+        lbl_cie_skip_rows = QLabel("Header Rows to Skip:")
+        self.spin_cie_skip_header = QSpinBox()
+        self.spin_cie_skip_header.setRange(0, 100)
+        self.spin_cie_skip_header.setValue(0)
+
+        # Delimiter for CIE Spectrum File
+        lbl_cie_delimiter = QLabel("Delimiter:")
+        self.line_cie_delimiter = QLineEdit()
+        self.line_cie_delimiter.setFixedWidth(40)
+        self.line_cie_delimiter.setPlaceholderText(",")
+
+
+        file_input_layout.addWidget(lbl_cie_spectrum_file)
+        file_input_layout.addWidget(self.line_cie_spectrum_file)
+        file_input_layout.addWidget(self.btn_browse_cie_spectrum)
+        file_input_layout.addWidget(lbl_cie_skip_rows)
+        file_input_layout.addWidget(self.spin_cie_skip_header)
+        file_input_layout.addWidget(lbl_cie_delimiter)
+        file_input_layout.addWidget(self.line_cie_delimiter)
+        file_input_layout.addStretch()
+        input_spectrum_layout.addLayout(file_input_layout)
+
+
+        # --- CMF File Selection ---
+        cmf_group = QGroupBox("CIE Color Matching Functions (CMFs)")
+        cmf_layout = QVBoxLayout(cmf_group)
+        cie_layout.addWidget(cmf_group)
+
+        cmf_file_layout = QHBoxLayout()
+        lbl_cmf_file = QLabel("CIE CMF File (Wavelength, x̄, ȳ, z̄):")
+        self.line_cmf_file = QLineEdit()
+        self.btn_browse_cmf = QPushButton("Browse...")
+        self.btn_browse_cmf.clicked.connect(self._browse_cmf_file)
+
+        # Header Rows to Skip for CMF
+        lbl_cmf_skip_rows = QLabel("Header Rows to Skip:")
+        self.spin_cmf_skip_header = QSpinBox()
+        self.spin_cmf_skip_header.setRange(0, 100)
+        self.spin_cmf_skip_header.setValue(0)
+
+        # Delimiter for CMF
+        lbl_cmf_delimiter = QLabel("Delimiter:")
+        self.line_cmf_delimiter = QLineEdit()
+        self.line_cmf_delimiter.setFixedWidth(40)
+        self.line_cmf_delimiter.setPlaceholderText(",")
+
+        cmf_file_layout.addWidget(lbl_cmf_file)
+        cmf_file_layout.addWidget(self.line_cmf_file)
+        cmf_file_layout.addWidget(self.btn_browse_cmf)
+        cmf_file_layout.addWidget(lbl_cmf_skip_rows)
+        cmf_file_layout.addWidget(self.spin_cmf_skip_header)
+        cmf_file_layout.addWidget(lbl_cmf_delimiter)
+        cmf_file_layout.addWidget(self.line_cmf_delimiter)
+        cmf_file_layout.addStretch()
+        cmf_layout.addLayout(cmf_file_layout)
+
+        self.lbl_cmf_status = QLabel("CMF File: - (Not Loaded)")
+        self.lbl_cmf_status.setWordWrap(True)
+        cmf_layout.addWidget(self.lbl_cmf_status)
+
+
+        # --- Calculation Button ---
+        calc_button_layout = QHBoxLayout()
+        self.btn_calculate_xyz = QPushButton("Calculate CIE XYZ")
+        self.btn_calculate_xyz.clicked.connect(self.calculate_xyz)
+        self.btn_calculate_xyz.setEnabled(False) # Enabled when input spectrum and CMFs are available
+        calc_button_layout.addWidget(self.btn_calculate_xyz)
+        calc_button_layout.addStretch()
+        cie_layout.addLayout(calc_button_layout)
+
+        # --- Results Display ---
+        results_group = QGroupBox("Results")
+        results_layout = QVBoxLayout(results_group)
+        cie_layout.addWidget(results_group)
+
+        # XYZ Results
+        xyz_layout = QHBoxLayout()
+        self.lbl_X = QLabel("X:")
+        self.lbl_Y = QLabel("Y:")
+        self.lbl_Z = QLabel("Z:")
+        xyz_layout.addWidget(self.lbl_X)
+        xyz_layout.addWidget(self.lbl_Y)
+        xyz_layout.addWidget(self.lbl_Z)
+        xyz_layout.addStretch()
+        results_layout.addLayout(xyz_layout)
+
+        # Chromaticity Results
+        xy_layout = QHBoxLayout()
+        self.lbl_x = QLabel("x:")
+        self.lbl_y = QLabel("y:")
+        xy_layout.addWidget(self.lbl_x)
+        xy_layout.addWidget(self.lbl_y)
+        xy_layout.addStretch()
+        results_layout.addLayout(xy_layout)
+
+        # --- Plot Area (Matplotlib) ---
+        cie_plot_group = QGroupBox("Data for XYZ Calculation")
+        cie_plot_layout = QVBoxLayout(cie_plot_group)
+        layout.addWidget(cie_plot_group, stretch=1)
+
+        self.cie_plot_figure = Figure(figsize=(8, 5))
+        self.cie_plot_canvas = FigureCanvas(self.cie_plot_figure)
+        self.cie_plot_ax = self.cie_plot_figure.add_subplot(111)
+        self.cie_plot_ax.set_xlabel("Wavelength (nm)")
+        self.cie_plot_ax.set_ylabel("Power (W/nm)") # Y-axis label is power as input is W/nm
+        self.cie_plot_ax.set_title("Input Spectrum and CMFs") # Updated title
+        self.cie_plot_ax.grid(True)
+        self.cie_plot_figure.tight_layout()
+
+        cie_plot_layout.addWidget(self.cie_plot_canvas)
+
+        # Initialize CIE plot
+        self._update_cie_plot()
+        self._update_cie_calc_button_state() # Initial state
+
 
     # --- LED Control Methods (from Code 1, adapted) ---
     def update_ports(self):
@@ -883,7 +1151,6 @@ class CombinedApp(QMainWindow):
         self._set_integration_time_spinbox(current_integration_time_ms)
 
         # Read back the actual time set from the hardware (important if clipped by hardware limits)
-        # CORRECTED LINE: Access as an attribute, not call as a method, and use this value for the return
         try:
             actual_integration_time_us = self.spec.integration_time_micros # Accessing the attribute
             actual_integration_time_ms = actual_integration_time_us / 1000.0 # Performing the division with the attribute value
@@ -943,6 +1210,8 @@ class CombinedApp(QMainWindow):
             self.btn_use_dark.setEnabled(True)
             self.lbl_use_dark_status.setText(f"Dark: Acquired ({time_ms:.1f} ms)")
             self._update_inverse_calc_button_state() # Check if inverse calc button can be enabled
+            self._update_cie_calc_button_state() # Check if CIE calc button can be enabled
+
 
         # --- Restore LEDs ---
         if self.led_connected:
@@ -983,6 +1252,7 @@ class CombinedApp(QMainWindow):
             self.btn_use_measured.setEnabled(True)
             self.lbl_use_measured_status.setText(f"Measured: Acquired ({time_ms:.1f} ms)")
             self._update_inverse_calc_button_state() # Check if inverse calc button can be enabled
+            self._update_cie_calc_button_state() # Check if CIE calc button can be enabled
 
 
     def save_last_measured_spectrum(self):
@@ -1072,6 +1342,8 @@ class CombinedApp(QMainWindow):
             self.btn_calculate_calibrated.setEnabled(True)
         else:
             self.btn_calculate_calibrated.setEnabled(False)
+        # Also update the CIE calculation button state as it depends on calibrated spectrum
+        self._update_cie_calc_button_state()
 
 
     # --- Calculation Tab Methods ---
@@ -1207,7 +1479,8 @@ class CombinedApp(QMainWindow):
         non_cal_w = None
         non_cal_counts = None
         dark_counts = None
-        integration_time_s = self.spin_int_time_calc.value() # Always use the value from the spinbox
+        # Integration time is always taken from the spinbox in the calc tab (in seconds)
+        integration_time_s_for_r_calc = self.spin_int_time_calc.value() # Renamed for clarity
 
         skip_rows = self.spin_skip_header.value()
         manual_delim = self.line_delimiter.text()
@@ -1292,9 +1565,9 @@ class CombinedApp(QMainWindow):
              QMessageBox.critical(self, "Internal Error", "Calibrated power data is unexpectedly None after loading attempt.")
              self.update_status("R Calculation Error: Internal data issue.")
              return
-        if integration_time_s <= 0:
-            QMessageBox.warning(self, "Input Error", "Integration time must be a positive number.")
-            self.update_status("R Calculation Error: Invalid integration time.")
+        if integration_time_s_for_r_calc <= 0:
+            QMessageBox.warning(self, "Input Error", "Integration time for R calculation must be a positive number.")
+            self.update_status("R Calculation Error: Invalid integration time for R calculation.")
             return
         if len(non_cal_w) != len(non_cal_counts):
              QMessageBox.critical(self, "Internal Error", "Measured Wavelength/Counts length mismatch.")
@@ -1310,11 +1583,13 @@ class CombinedApp(QMainWindow):
              self.update_status("R Calculation Error: Data length mismatch (Measured vs Dark).")
              return
 
+        self.update_status(f"Calculating R using integration time: {integration_time_s_for_r_calc:.6f} seconds") # Added status update
+
 
         # --- Perform Calculation ---
         response_w, response_R = calculate_response_factor(
             non_cal_w, non_cal_counts, dark_counts,
-            cal_w, cal_power, integration_time_s,
+            cal_w, cal_power, integration_time_s_for_r_calc, # Use the time from the R calc settings
             start_w, end_w
         )
 
@@ -1480,12 +1755,16 @@ class CombinedApp(QMainWindow):
 
             # --- Perform Inverse Calculation ---
             dark_subtracted_counts = np.maximum(interpolated_measured_counts - interpolated_dark_counts, 0)
-            integration_time_s = self.last_measured_integration_time_ms / 1000.0
+            # Use the integration time from the LAST MEASURED SPECTRUM ACQUISITION
+            integration_time_s_for_inverse_calc = self.last_measured_integration_time_ms / 1000.0 # Renamed for clarity
+
+            self.update_status(f"Calculating calibrated spectrum using integration time: {integration_time_s_for_inverse_calc:.6f} seconds") # Added status update
+
 
             # Avoid division by zero or near-zero R values
             calibrated_power_calculated = np.zeros_like(dark_subtracted_counts, dtype=float)
             valid_indices = np.abs(self.calculated_R_values) > 1e-12 # Adjust epsilon as needed
-            calibrated_power_calculated[valid_indices] = dark_subtracted_counts[valid_indices] / (self.calculated_R_values[valid_indices] * integration_time_s)
+            calibrated_power_calculated[valid_indices] = dark_subtracted_counts[valid_indices] / (self.calculated_R_values[valid_indices] * integration_time_s_for_inverse_calc)
 
             self.calculated_calibrated_w = self.calculated_R_w.copy() # Wavelengths are the same as R
             self.calculated_calibrated_power = calibrated_power_calculated
@@ -1493,6 +1772,10 @@ class CombinedApp(QMainWindow):
             self.update_status("Calibrated spectrum calculation successful.")
             QMessageBox.information(self, "Calculation Complete", "Calibrated Spectrum calculated successfully!")
             self.btn_save_calibrated.setEnabled(True)
+            self._update_cie_calc_button_state() # Check if CIE calc button can be enabled
+            # Automatically select the calculated spectrum as the input for CIE
+            self._use_calculated_spectrum_for_cie() # Call the new method
+
 
         except Exception as e:
             print(f"Error during inverse calculation: {e}")
@@ -1503,6 +1786,8 @@ class CombinedApp(QMainWindow):
             self.calculated_calibrated_w = None
             self.calculated_calibrated_power = None
             self.btn_save_calibrated.setEnabled(False)
+            self._update_cie_calc_button_state() # Check if CIE calc button can be enabled
+
 
         # --- Update Plot ---
         self._update_inverse_calc_plot()
@@ -1609,6 +1894,303 @@ class CombinedApp(QMainWindow):
             except Exception as e:
                 QMessageBox.critical(self, "Save Error", f"An error occurred while saving the file: {e}")
                 self.update_status(f"Error saving calibrated spectrum data: {str(e)}")
+
+
+    # --- CIE XYZ Calculation Methods ---
+    def _use_calculated_spectrum_for_cie(self):
+        """Sets the input spectrum for CIE calculation to the last calculated calibrated spectrum."""
+        if self.calculated_calibrated_w is not None and self.calculated_calibrated_power is not None:
+            self.cie_input_w = self.calculated_calibrated_w.copy()
+            self.cie_input_power = self.calculated_calibrated_power.copy()
+            self.lbl_cie_input_status.setText("Input Spectrum: Using last Calculated Calibrated Spectrum")
+            self.line_cie_spectrum_file.setText("[Using Calculated Calibrated Spectrum]") # Indicate calculated data is used
+            self.update_status("Selected last calculated calibrated spectrum for CIE calculation.")
+            self._update_cie_plot() # Update plot to show the selected data
+        else:
+            QMessageBox.warning(self, "Data Missing", "No calculated calibrated spectrum available.")
+            self.cie_input_w = None
+            self.cie_input_power = None
+            self.lbl_cie_input_status.setText("Input Spectrum: - (Calculated Not Available)")
+            self.line_cie_spectrum_file.clear()
+            self._update_cie_plot() # Update plot to show no data selected
+
+
+    def _browse_cie_spectrum_file(self):
+        """Browses for a spectrum file (W/nm) to use for CIE calculation."""
+        filepath, _ = QFileDialog.getOpenFileName(
+            self, "Select Spectrum File for CIE (W/nm)", "", "Spectrum Files (*.csv *.txt);;All Files (*)")
+        if filepath:
+            self.line_cie_spectrum_file.setText(filepath)
+            # Get the number of header rows to skip and the manual delimiter from the CIE tab settings
+            skip_rows = self.spin_cie_skip_header.value()
+            manual_delim = self.line_cie_delimiter.text()
+            if manual_delim == "": manual_delim = None # Pass None if the box is empty
+
+            # Load spectrum data (expecting 2 columns: Wavelength, Power)
+            w, power = load_spectrum_data(filepath, skip_header_rows=skip_rows, manual_delimiter=manual_delim)
+
+            if w is not None and power is not None:
+                self.cie_input_w = w
+                self.cie_input_power = power
+                self.lbl_cie_input_status.setText(f"Input Spectrum: Loaded from file ({os.path.basename(filepath)})")
+                self.update_status(f"Loaded Input Spectrum file for CIE: {os.path.basename(filepath)} ({len(w)} points), skipped {skip_rows} rows.")
+                self._update_cie_plot() # Update plot with loaded spectrum
+                self._update_cie_calc_button_state() # Check if CIE calc button can be enabled
+            else:
+                 # Error message is shown by load_spectrum_data
+                 self.cie_input_w = None
+                 self.cie_input_power = None
+                 self.lbl_cie_input_status.setText("Input Spectrum: - (Load Failed)")
+                 self._update_cie_plot() # Update plot to show load failed
+                 self._update_cie_calc_button_state() # Check if CIE calc button can be enabled
+                 # Don't clear the line edits so user can adjust and try again
+
+
+    def _browse_cmf_file(self):
+        filepath, _ = QFileDialog.getOpenFileName(
+            self, "Select CIE CMF File (Wavelength, x̄, ȳ, z̄)", "", "Spectrum Files (*.csv *.txt);;All Files (*)")
+        if filepath:
+            self.line_cmf_file.setText(filepath)
+            # Get the number of header rows to skip and the manual delimiter
+            skip_rows = self.spin_cmf_skip_header.value()
+            manual_delim = self.line_cmf_delimiter.text()
+            if manual_delim == "": manual_delim = None # Pass None if the box is empty
+
+            # Load CMF data (expecting 4 columns)
+            w, x, y, z = load_cmf_data(filepath, skip_header_rows=skip_rows, manual_delimiter=manual_delim)
+
+            if w is not None and x is not None and y is not None and z is not None:
+                self.cmf_w = w
+                self.cmf_x_bar = x
+                self.cmf_y_bar = y
+                self.cmf_z_bar = z
+                self.lbl_cmf_status.setText(f"CMF File: Loaded ({os.path.basename(filepath)}, {len(w)} points)")
+                self.update_status(f"Loaded CMF file: {os.path.basename(filepath)} ({len(w)} points), skipped {skip_rows} rows.")
+                self._update_cie_plot() # Update plot with loaded CMFs
+                self._update_cie_calc_button_state() # Check if CIE calc button can be enabled
+            else:
+                 # Error message is shown by load_cmf_data
+                 self.cmf_w = None
+                 self.cmf_x_bar = None
+                 self.cmf_y_bar = None
+                 self.cmf_z_bar = None
+                 self.lbl_cmf_status.setText("CMF File: - (Load Failed)")
+                 self._update_cie_plot() # Update plot to show load failed
+                 self._update_cie_calc_button_state() # Check if CIE calc button can be enabled
+                 # Don't clear the line edits so user can adjust and try again
+
+
+    def _update_cie_calc_button_state(self):
+        """Enables/Disables the CIE XYZ calculation button based on data availability."""
+        # CIE calculation requires an input spectrum (either calculated or loaded) AND loaded CMFs
+        input_spectrum_available = (self.cie_input_w is not None and self.cie_input_power is not None)
+        cmf_available = (self.cmf_w is not None and self.cmf_x_bar is not None and self.cmf_y_bar is not None and self.cmf_z_bar is not None)
+
+        self.btn_calculate_xyz.setEnabled(input_spectrum_available and cmf_available)
+        # Also enable the "Use Calculated" button if the calculated spectrum is available
+        self.btn_use_calculated_cie.setEnabled(self.calculated_calibrated_w is not None and self.calculated_calibrated_power is not None)
+
+
+    def calculate_xyz(self):
+        """Calculates CIE XYZ and xy chromaticity from input spectrum and CMFs."""
+        self.update_status("Calculating CIE XYZ...")
+        QApplication.processEvents()
+
+        # --- Get Input Spectrum Data ---
+        input_w = self.cie_input_w
+        input_power = self.cie_input_power
+
+        # --- Input Validation ---
+        if input_w is None or input_power is None:
+            QMessageBox.warning(self, "Calculation Error", "No input spectrum available for CIE calculation. Please load a spectrum file or use the calculated calibrated spectrum.")
+            self.update_status("CIE Calculation Error: Input spectrum missing.")
+            return
+
+        if self.cmf_w is None or self.cmf_x_bar is None or self.cmf_y_bar is None or self.cmf_z_bar is None:
+            QMessageBox.warning(self, "Calculation Error", "CIE CMF data not loaded. Load a CMF file.")
+            self.update_status("CIE Calculation Error: CMF data missing.")
+            return
+
+        try:
+            # --- Determine Common Wavelength Range ---
+            min_w = max(input_w.min(), self.cmf_w.min())
+            max_w = min(input_w.max(), self.cmf_w.max())
+
+            if min_w >= max_w:
+                QMessageBox.warning(self, "Data Error", f"Wavelength ranges of Input Spectrum ({input_w.min():.1f}-{input_w.max():.1f} nm) and CMFs ({self.cmf_w.min():.1f}-{self.cmf_w.max():.1f} nm) do not overlap sufficiently for calculation.")
+                self.update_status("CIE Calculation Error: Wavelength ranges do not overlap.")
+                # Clear previous results
+                self.calculated_X = self.calculated_Y = self.calculated_Z = None
+                self.calculated_x = self.calculated_y = None
+                self.lbl_X.setText("X:")
+                self.lbl_Y.setText("Y:")
+                self.lbl_Z.setText("Z:")
+                self.lbl_x.setText("x:")
+                self.lbl_y.setText("y:")
+                return
+
+            # --- Create Common Wavelength Grid (1nm steps) ---
+            # Use the step size from the input spectrum if possible, otherwise default to 1nm
+            if len(input_w) > 1:
+                 step_size = np.mean(np.diff(input_w))
+                 # Round step size to nearest 0.1 or 1 for cleaner grid if needed
+                 if step_size < 0.5: step_size = 0.1 # Use 0.1nm steps for high resolution data
+                 else: step_size = 1.0 # Default to 1nm steps
+            else:
+                 step_size = 1.0 # Default if only one point
+
+            common_w = np.arange(min_w, max_w + step_size/2.0, step_size) # Add half step to include endpoint
+
+            if len(common_w) < 2:
+                 QMessageBox.warning(self, "Data Error", f"Common wavelength grid could not be generated in range {min_w:.1f}-{max_w:.1f} nm with step {step_size:.1f} nm.")
+                 self.update_status("CIE Calculation Error: Could not generate common wavelength grid.")
+                 # Clear previous results
+                 self.calculated_X = self.calculated_Y = self.calculated_Z = None
+                 self.calculated_x = self.calculated_y = None
+                 self.lbl_X.setText("X:")
+                 self.lbl_Y.setText("Y:")
+                 self.lbl_Z.setText("Z:")
+                 self.lbl_x.setText("x:")
+                 self.lbl_y.setText("y:")
+                 return
+
+
+            # --- Interpolate Data onto Common Grid ---
+            interp_power = np.interp(common_w, input_w, input_power)
+            interp_x_bar = np.interp(common_w, self.cmf_w, self.cmf_x_bar)
+            interp_y_bar = np.interp(common_w, self.cmf_w, self.cmf_y_bar)
+            interp_z_bar = np.interp(common_w, self.cmf_w, self.cmf_z_bar)
+
+
+            # --- Perform Integration (Summation) ---
+            # The formula is integral(L(lambda) * CMF(lambda) dlambda)
+            # Since L(lambda) is in W/nm, the integral result will be in Watts.
+            X = np.trapz(interp_power * interp_x_bar, common_w)
+            Y = np.trapz(interp_power * interp_y_bar, common_w)
+            Z = np.trapz(interp_power * interp_z_bar, common_w)
+
+            # Normalization factor for Y (Luminous Flux) - typically 683 W/lm at 555nm
+            # However, the standard CIE XYZ calculation doesn't inherently include this factor
+            # unless converting to Luminous Flux (lumens). For just XYZ tristimulus values,
+            # the integration is usually sufficient. If a specific normalization is needed
+            # (e.g., for a standard illuminant or total flux), it would be applied here.
+            # For now, we perform the standard integration.
+
+            # --- Calculate Chromaticity Coordinates ---
+            sum_XYZ = X + Y + Z
+            if sum_XYZ > 1e-12: # Avoid division by zero or near-zero
+                x = X / sum_XYZ
+                y = Y / sum_XYZ
+            else:
+                x = float('nan') # Not a Number
+                y = float('nan')
+
+            # --- Store Results ---
+            self.calculated_X = X
+            self.calculated_Y = Y
+            self.calculated_Z = Z
+            self.calculated_x = x
+            self.calculated_y = y
+
+            # --- Update Display Labels ---
+            self.lbl_X.setText(f"X: {X:.4f}")
+            self.lbl_Y.setText(f"Y: {Y:.4f}")
+            self.lbl_Z.setText(f"Z: {Z:.4f}")
+            self.lbl_x.setText(f"x: {x:.4f}")
+            self.lbl_y.setText(f"y: {y:.4f}")
+
+            self.update_status("CIE XYZ calculation successful.")
+            QMessageBox.information(self, "Calculation Complete", f"CIE XYZ calculated:\nX={X:.4f}, Y={Y:.4f}, Z={Z:.4f}\nx={x:.4f}, y={y:.4f}")
+
+        except Exception as e:
+            print(f"Error during CIE XYZ calculation: {e}")
+            import traceback
+            traceback.print_exc()
+            QMessageBox.critical(self, "Calculation Error", f"CIE XYZ calculation failed: {str(e)}")
+            self.update_status(f"CIE Calculation Failed: {str(e)}")
+            # Clear results on failure
+            self.calculated_X = self.calculated_Y = self.calculated_Z = None
+            self.calculated_x = self.calculated_y = None
+            self.lbl_X.setText("X:")
+            self.lbl_Y.setText("Y:")
+            self.lbl_Z.setText("Z:")
+            self.lbl_x.setText("x:")
+            self.lbl_y.setText("y:")
+
+        # --- Update Plot ---
+        self._update_cie_plot()
+
+
+    def _update_cie_plot(self):
+        """Updates the Matplotlib plot on the CIE XYZ tab."""
+        if not hasattr(self, 'cie_plot_ax'): return # Plot not ready yet
+
+        self.cie_plot_ax.cla() # Clear previous plots
+
+        plot_available = False
+
+        # Plot Input Spectrum (either calculated or loaded)
+        if self.cie_input_w is not None and self.cie_input_power is not None:
+            self.cie_plot_ax.plot(self.cie_input_w, self.cie_input_power, label='Input Spectrum (W/nm)', color='purple', alpha=0.8)
+            plot_available = True
+        elif self.calculated_calibrated_w is not None and self.calculated_calibrated_power is not None:
+             # If no specific CIE input is selected, but a calibrated spectrum exists, show that
+             self.cie_plot_ax.plot(self.calculated_calibrated_w, self.calculated_calibrated_power, label='Calculated Calibrated Spectrum (W/nm)', color='gray', linestyle=':', alpha=0.8)
+             # Note: This is just for visualization if no explicit input is chosen yet.
+             # The calculation itself will only use cie_input_w/power.
+
+
+        # Plot CMFs (if available)
+        if self.cmf_w is not None and self.cmf_x_bar is not None and self.cmf_y_bar is not None and self.cmf_z_bar is not None:
+            # Scale CMFs for visual comparison if input spectrum is available
+            scale_factor = 1.0
+            power_data = self.cie_input_power if self.cie_input_power is not None else self.calculated_calibrated_power # Use selected or calculated for scaling
+            power_w = self.cie_input_w if self.cie_input_w is not None else self.calculated_calibrated_w # Use selected or calculated for scaling
+
+            if power_data is not None and len(power_data) > 0 and np.nanmax(power_data) > 0:
+                 max_power = np.nanmax(power_data)
+                 # Find max CMF value in overlapping range for better scaling
+                 min_w = max(power_w.min(), self.cmf_w.min()) if power_w is not None else self.cmf_w.min()
+                 max_w = min(power_w.max(), self.cmf_w.max()) if power_w is not None else self.cmf_w.max()
+                 cmf_indices = np.where((self.cmf_w >= min_w) & (self.cmf_w <= max_w))
+                 if len(cmf_indices[0]) > 0:
+                      max_cmf = max(np.nanmax(self.cmf_x_bar[cmf_indices]), np.nanmax(self.cmf_y_bar[cmf_indices]), np.nanmax(self.cmf_z_bar[cmf_indices]))
+                      if max_cmf > 1e-12 and np.isfinite(max_power) and np.isfinite(max_cmf):
+                            scale_factor = max_power / max_cmf
+                      else:
+                           print("Warning: Could not determine CMF scaling factor.") # Debug print
+                 else:
+                      print("Warning: No overlap between input spectrum and CMF wavelengths for scaling.") # Debug print
+
+
+            self.cie_plot_ax.plot(self.cmf_w, self.cmf_x_bar * scale_factor, label='x̄ (Scaled)', linestyle='--', color='red', alpha=0.7)
+            self.cie_plot_ax.plot(self.cmf_w, self.cmf_y_bar * scale_factor, label='ȳ (Scaled)', linestyle='--', color='green', alpha=0.7)
+            self.cie_plot_ax.plot(self.cmf_w, self.cmf_z_bar * scale_factor, label='z̄ (Scaled)', linestyle='--', color='blue', alpha=0.7)
+            plot_available = True
+        elif self.cmf_w is not None: # Plot unscaled CMFs if input spectrum is not available
+             self.cie_plot_ax.plot(self.cmf_w, self.cmf_x_bar, label='x̄', linestyle='--', color='red', alpha=0.7)
+             self.cie_plot_ax.plot(self.cmf_w, self.cmf_y_bar, label='ȳ', linestyle='--', color='green', alpha=0.7)
+             self.cie_plot_ax.plot(self.cmf_w, self.cmf_z_bar, label='z̄', linestyle='--', color='blue', alpha=0.7)
+             plot_available = True
+
+
+        if not plot_available:
+            self.cie_plot_ax.text(0.5, 0.5, "Load CMFs and Input Spectrum", horizontalalignment='center', verticalalignment='center', transform=self.cie_plot_ax.transAxes)
+
+
+        self.cie_plot_ax.set_xlabel("Wavelength (nm)")
+        self.cie_plot_ax.set_ylabel("Power (W/nm)") # Y-axis label is power as input is W/nm
+        self.cie_plot_ax.set_title("Input Spectrum and CMFs") # Updated title
+        self.cie_plot_ax.legend(fontsize='small')
+        self.cie_plot_ax.grid(True)
+
+        try:
+             self.cie_plot_figure.tight_layout() # Adjust layout
+        except Exception as e:
+             print(f"Warning: tight_layout failed on CIE plot: {e}") # Can sometimes fail with empty plots
+
+
+        self.cie_plot_canvas.draw() # Redraw the canvas
 
 
     # --- Utility Methods ---
